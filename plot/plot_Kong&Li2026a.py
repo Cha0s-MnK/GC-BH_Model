@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-# Licensed under BSD-3-Clause License - see LICENSE
+"""
+Plot the Kong & Li 2026a seed, central BH, and accretion diagnostics.
 
-"""Self-contained Kong & Li 2026 suite a plot suite for the High-z SMBH Seeds project."""
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Kong&Li2026a.py
+Author: Chuizheng Kong
+Date:   2026-10-23
+"""
 
 import argparse
 import json
@@ -49,23 +53,26 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from config import (  # noqa: E402
+    BuildAccretionEpisodes,
+    check_finite_non_negative,
+    check_finite_positive,
     CosmicAge2Redshift,
+    fixed_tree_mpb_branch_id,
     Mstar_SMHM,
     parse_exact_int64,
     Redshift2CosmicAge,
     STD_DPI,
 )
+from evo import read_haloevo_mpb  # noqa: E402
 
 # input params
 DATA_ROOT = PROJECT_ROOT / "data"
 FIGURE_01_FILENAME = "Fig.01_Mbh-Mstar.pdf"
 FIGURE_02_FILENAME = "Fig.02_BHseed_hist.pdf"
 FIGURE_03_FILENAME = "Fig.03_BHMFs.pdf"
-FIGURE_04_FILENAME = "Fig.04_BHSMF.pdf"
+FIGURE_04_FILENAME = "Fig.04_AccretingBH_density.pdf"
 MBH_MSTAR_DATA_PATH = DATA_ROOT / "Mbh-Mstar.csv"
 BHMF_DATA_PATH = DATA_ROOT / "BHMFs" / "BHMFs.csv"
-CHEN2026_FIG05A_DATA_PATH = DATA_ROOT / "Chen+2026" / "chen2026_fig05a_seed_mass_functions.csv"
-CHEN2026_FIG05A_REDSHIFT = 20.0
 CHEN2026_FIG06_DATA_PATH = DATA_ROOT / "Chen+2026" / "chen2026_fig06_seeding_history.csv"
 FIG02_CHEN_CURVE_ROLES = ("all_seeds", "popiii_subedd", "popiii_edd", "popii")
 FIG02_CHEN_CURVE_LABELS = {
@@ -82,33 +89,6 @@ FIG02_MODEL_COLOUR = "#6a3d9a"
 FIG02_MODEL_LINEWIDTH = 2.2
 FIG02_REFERENCE_LINEWIDTH = 1.35
 FIG02_FIGSIZE = (7.0, 7.0)
-FIG04_SEED_LOGM_BIN_EDGES = np.round(np.arange(0.0, 5.0 + 0.05, 0.1), decimals=10)
-FIG04_CENTRAL_LOGM_BIN_EDGES = np.round(np.arange(0.0, 8.0 + 0.05, 0.1), decimals=10)
-FIG04_CHEN_CURVE_ROLES = (
-    "all_seeds_central",
-    "all_seeds_lower_envelope",
-    "all_seeds_upper_envelope",
-    "popiii_subedd",
-    "popiii_edd",
-    "fast_halo",
-    "lw_halo",
-    "popii",
-)
-FIG04_CHEN_CURVE_LABELS = {
-    "all_seeds_central": "All seeds",
-    "all_seeds_lower_envelope": "All seeds (lower envelope)",
-    "all_seeds_upper_envelope": "All seeds (upper envelope)",
-    "popiii_subedd": "Pop-III (sub-Eddington)",
-    "popiii_edd": "Pop-III (Eddington)",
-    "fast_halo": "Fast halo (gamma_v >= 3)",
-    "lw_halo": "LW halo (J_LW,21 >= 7.5)",
-    "popii": "Pop-II",
-}
-FIG04_CHEN_VISIBLE_CURVE_ROLES = (
-    "popiii_subedd",
-    "popiii_edd",
-    "popii",
-)
 MBH_MSTAR_MARKER_STYLES = {
     "Carnall+2023": {"marker": "h", "marker_size": 7.0, "edgecolor": "#4682b4", "edgewidth": 0.0, "alpha": 1.0, "zorder": 7},
     "Ding+2023": {"marker": "X", "marker_size": 7.2, "edgecolor": "#ffd400", "edgewidth": 0.0, "alpha": 1.0, "zorder": 7},
@@ -123,8 +103,9 @@ MBH_MSTAR_MARKER_STYLES = {
     "Ubler+2023": {"marker": "D", "marker_size": 6.4, "edgecolor": "#4169e1", "edgewidth": 0.0, "alpha": 1.0, "zorder": 7},
     "Yue+2024": {"marker": "^", "marker_size": 7.4, "edgecolor": "#dca51d", "edgewidth": 0.0, "alpha": 1.0, "zorder": 7},
 }
-FIG01_DASHED_BH_THRESHOLD_MSUN = 100.0
-FIG01_DASHED_SCATTER_ALPHA = 0.10
+PlotRedshiftNorm = mpl.colors.Normalize(vmin=3.0, vmax=10.0, clip=True)
+PlotRedshiftCmap = mpl.cm.jet
+HaloMassAxisRedshift = 6.0
 TNG_H = 0.6774
 TNG50_NATIVE_SIDE_CMPC_H = 35.0
 TNG50_FULL_BOX_SIDE_CMPC = TNG50_NATIVE_SIDE_CMPC_H / TNG_H
@@ -145,17 +126,6 @@ BH_TO_STELLAR_MASS_RATIOS = (0.01, 0.1, 1.0)
 REINES_VOLONTERI_2015_NORM = 7.45
 REINES_VOLONTERI_2015_SLOPE = 1.05
 REINES_VOLONTERI_2015_SCATTER_DEX = 0.55
-if len(FIG04_SEED_LOGM_BIN_EDGES) != 51 or not np.isclose(FIG04_SEED_LOGM_BIN_EDGES[-1], 5.0, rtol=0.0, atol=1.0e-12):
-    raise RuntimeError("Fig. 04 seed-mass grid must contain the explicit 0.0--5.0 dex sequence in 0.1 dex steps.")
-if (
-    len(FIG04_CENTRAL_LOGM_BIN_EDGES) != 81
-    or not np.isclose(FIG04_CENTRAL_LOGM_BIN_EDGES[0], 0.0, rtol=0.0, atol=1.0e-12)
-    or not np.isclose(FIG04_CENTRAL_LOGM_BIN_EDGES[-1], 8.0, rtol=0.0, atol=1.0e-12)
-    or np.any(~np.isfinite(FIG04_CENTRAL_LOGM_BIN_EDGES))
-    or np.any(np.diff(FIG04_CENTRAL_LOGM_BIN_EDGES) <= 0.0)
-    or not np.allclose(np.diff(FIG04_CENTRAL_LOGM_BIN_EDGES), 0.1, rtol=0.0, atol=1.0e-12)
-):
-    raise RuntimeError("Fig. 04 central-BH grid must contain the explicit 0.0--8.0 dex sequence in 0.1 dex steps.")
 
 
 # HELPER FUNCTION(S)
@@ -609,91 +579,6 @@ def load_bhmf_data():
     if len(table) != 38 or counts != expected_counts:
         raise ValueError(f"BHMF catalogue counts must total 38 with {expected_counts}, got {counts}")
     return table
-def load_chen2026_fig05a_seed_mass_functions():
-    """Load and validate the digitised Chen+2026 panel-5a curves."""
-
-    required = [
-        "curve_id", "curve_label", "curve_role", "redshift",
-        "log10_mbh_seed_msun", "phi_mpc3_dex1", "colour", "linestyle", "source",
-    ]
-    if not CHEN2026_FIG05A_DATA_PATH.exists():
-        raise FileNotFoundError(f"Missing Chen+2026 Fig. 5a reference table: {CHEN2026_FIG05A_DATA_PATH}")
-    table = pd.read_csv(CHEN2026_FIG05A_DATA_PATH, dtype=str, keep_default_na=False)
-    if list(table.columns) != required:
-        raise ValueError(f"Chen+2026 Fig. 5a columns must be exactly {required}, got {list(table.columns)}")
-    if table.empty:
-        raise ValueError("Chen+2026 Fig. 5a reference table is empty.")
-    for column in required:
-        table[column] = table[column].astype(str).str.strip()
-    for column in ["curve_id", "curve_label", "curve_role", "colour", "linestyle", "source"]:
-        if table[column].eq("").any():
-            raise ValueError(f"Chen+2026 Fig. 5a contains empty {column} values.")
-
-    numeric = ["redshift", "log10_mbh_seed_msun", "phi_mpc3_dex1"]
-    for column in numeric:
-        table[column] = pd.to_numeric(table[column], errors="coerce")
-    if table[numeric].isna().any().any() or not np.isfinite(table[numeric].to_numpy(dtype=float)).all():
-        raise ValueError("Chen+2026 Fig. 5a contains non-finite numeric values.")
-    if not np.allclose(table["redshift"].to_numpy(dtype=float), CHEN2026_FIG05A_REDSHIFT, rtol=0.0, atol=1.0e-12):
-        raise ValueError(f"Chen+2026 Fig. 5a must contain only the reference redshift z={CHEN2026_FIG05A_REDSHIFT:g}.")
-    log_mass = table["log10_mbh_seed_msun"].to_numpy(dtype=float)
-    phi = table["phi_mpc3_dex1"].to_numpy(dtype=float)
-    if np.any(log_mass < FIG04_SEED_LOGM_BIN_EDGES[0] - 1.0e-10) or np.any(log_mass > FIG04_SEED_LOGM_BIN_EDGES[-1] + 1.0e-10):
-        raise ValueError("Chen+2026 Fig. 5a mass coordinates lie outside the calibrated 0--5 dex range.")
-    if np.any(phi <= 0.0):
-        raise ValueError("Chen+2026 Fig. 5a Phi values must be finite and positive.")
-    invalid_colours = [value for value in table["colour"].unique() if not mpl.colors.is_color_like(value)]
-    if invalid_colours:
-        raise ValueError(f"Chen+2026 Fig. 5a contains invalid colours: {invalid_colours}")
-    valid_linestyles = {"-", "--", "-.", ":", "None", "none", "solid", "dashed", "dashdot", "dotted"}
-    invalid_linestyles = sorted(set(table["linestyle"]) - valid_linestyles)
-    if invalid_linestyles:
-        raise ValueError(f"Chen+2026 Fig. 5a contains invalid line styles: {invalid_linestyles}")
-    if table.duplicated(["curve_role", "log10_mbh_seed_msun"]).any():
-        raise ValueError("Chen+2026 Fig. 5a contains duplicate curve-coordinate pairs.")
-
-    roles = set(table["curve_role"])
-    if roles != set(FIG04_CHEN_CURVE_ROLES):
-        raise ValueError(f"Chen+2026 Fig. 5a curve roles must be exactly {FIG04_CHEN_CURVE_ROLES}, got {sorted(roles)}")
-    if table["curve_id"].nunique() != len(FIG04_CHEN_CURVE_ROLES):
-        raise ValueError("Chen+2026 Fig. 5a must contain one unique curve identifier per curve role.")
-
-    by_role = {}
-    for role in FIG04_CHEN_CURVE_ROLES:
-        rows = table.loc[table["curve_role"].eq(role)].sort_values("log10_mbh_seed_msun").reset_index(drop=True)
-        if rows["curve_label"].nunique() != 1 or rows["curve_label"].iloc[0] != FIG04_CHEN_CURVE_LABELS[role]:
-            raise ValueError(f"Chen+2026 Fig. 5a label for {role!r} is missing or unexpected.")
-        if rows["curve_id"].nunique() != 1 or rows["curve_id"].iloc[0] == "":
-            raise ValueError(f"Chen+2026 Fig. 5a role {role!r} must have one non-empty curve identifier.")
-        if len(rows) < 2 or np.any(np.diff(rows["log10_mbh_seed_msun"].to_numpy(dtype=float)) <= 0.0):
-            raise ValueError(f"Chen+2026 Fig. 5a role {role!r} is not a strictly increasing curve.")
-        if rows["colour"].nunique() != 1 or rows["linestyle"].nunique() != 1 or rows["source"].nunique() != 1:
-            raise ValueError(f"Chen+2026 Fig. 5a role {role!r} has inconsistent plotting metadata.")
-        by_role[role] = rows
-
-    central = by_role["all_seeds_central"]
-    lower = by_role["all_seeds_lower_envelope"]
-    upper = by_role["all_seeds_upper_envelope"]
-    central_x = central["log10_mbh_seed_msun"].to_numpy(dtype=float)
-    lower_x = lower["log10_mbh_seed_msun"].to_numpy(dtype=float)
-    upper_x = upper["log10_mbh_seed_msun"].to_numpy(dtype=float)
-    if not np.array_equal(central_x, lower_x) or not np.array_equal(central_x, upper_x):
-        raise ValueError("Chen+2026 All-seeds envelope curves must share the central mass grid.")
-    central_phi = central["phi_mpc3_dex1"].to_numpy(dtype=float)
-    lower_phi = lower["phi_mpc3_dex1"].to_numpy(dtype=float)
-    upper_phi = upper["phi_mpc3_dex1"].to_numpy(dtype=float)
-    if np.any(lower_phi > central_phi + 1.0e-15) or np.any(central_phi > upper_phi + 1.0e-15):
-        raise ValueError("Chen+2026 All-seeds envelope ordering must be lower <= central <= upper.")
-
-    sorted_table = table.sort_values(["curve_role", "log10_mbh_seed_msun"]).reset_index(drop=True)
-    return {
-        "table": sorted_table,
-        "by_role": by_role,
-        "roles": FIG04_CHEN_CURVE_ROLES,
-        "redshift": CHEN2026_FIG05A_REDSHIFT,
-        "log10_mass_range": (float(log_mass.min()), float(log_mass.max())),
-        "phi_range": (float(phi.min()), float(phi.max())),
-    }
 def load_chen2026_fig06_seed_history():
     """Load and validate the four retained Chen+2026 Fig. 6a/6d curves."""
 
@@ -773,7 +658,7 @@ def load_chen2026_fig06_seed_history():
         "panels": ("a", "d"),
         "redshift_atol": FIG02_CHEN_REDSHIFT_ATOL,
     }
-def _plot_mbh_mstar_observations(ax, observations, norm, cmap):
+def _plot_mbh_mstar_observations(*, ax, observations, norm, cmap, LogMassAxes=False):
     seen_labels = set()
     for _, row in observations.iterrows():
         log_mstar = float(row["logMstar"])
@@ -782,10 +667,33 @@ def _plot_mbh_mstar_observations(ax, observations, norm, cmap):
         label_base = _row_text(row, "label")
         label = None if label_base in seen_labels else label_base
         seen_labels.add(label_base)
-        x = 10.0**log_mstar
-        y = 10.0**log_mbh
+        x = log_mstar if LogMassAxes else 10.0**log_mstar
+        y = log_mbh if LogMassAxes else 10.0**log_mbh
         ax.plot(x, y, marker=row["marker"], linestyle="None", ms=float(row["marker_size"]), mfc=colour, mec=row["edgecolor"], mew=float(row["edgewidth"]), color=colour, alpha=float(row["alpha"]), label=label, zorder=int(row["zorder"]))
-def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
+
+def AddHaloMassAxis(*, Ax, LogMassAxes=False):
+    """Label a reference SMHM conversion, rather than individual measured halo masses."""
+    LogHaloTicks = np.arange(8.0, 16.1, 1.0)
+    LogStellarTicks = np.log10([
+        Mstar_SMHM(Mhalo=10.0**Value, z=HaloMassAxisRedshift, scatter=False)
+        for Value in LogHaloTicks
+    ])
+    LogLimits = np.asarray(Ax.get_xlim()) if LogMassAxes else np.log10(Ax.get_xlim())
+    Indices = []
+    for Index in np.flatnonzero((LogStellarTicks >= LogLimits.min()) & (LogStellarTicks <= LogLimits.max())):
+        # Avoid crowded high-mass labels where the SMHM relation becomes shallow.
+        if not Indices or LogStellarTicks[Index] - LogStellarTicks[Indices[-1]] >= 0.08 * np.ptp(LogLimits):
+            Indices.append(Index)
+    Top = Ax.twiny()
+    Top.set_xscale(Ax.get_xscale())
+    Top.set_xlim(Ax.get_xlim())
+    Top.set_xticks(LogStellarTicks[Indices] if LogMassAxes else 10.0**LogStellarTicks[Indices],
+                  labels=[f"{Value:g}" for Value in LogHaloTicks[Indices]])
+    Top.set_xlabel(rf"$\log_{{10}}(M_{{\rm h}}/M_\odot)$ (SMHM, $z={HaloMassAxisRedshift:g}$)")
+    Top.minorticks_off()
+    Top.tick_params(direction="in", which="both")
+
+def plot_fig01_mbh_mstar(*, summary_by_z, observations, mass_bin_width_dex):
     plot_rows = summary_by_z[np.isfinite(summary_by_z["logMstar_z_smhm_msun"].to_numpy(dtype=float)) & np.isfinite(summary_by_z["M_SMBH_final"].to_numpy(dtype=float))].copy()
     if len(plot_rows) == 0:
         raise ValueError("No finite rows are available for Fig. 01.")
@@ -795,8 +703,8 @@ def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
     if observations is not None and len(observations) > 0:
         x_limit_values = np.concatenate([x_limit_values, observations["logMstar"].to_numpy(dtype=float)])
     x_limit_edges = _regular_log_bin_edges(x_limit_values, mass_bin_width_dex)
-    norm = mpl.colors.Normalize(vmin=3.0, vmax=10.0, clip=True)
-    cmap = mpl.cm.jet
+    norm = PlotRedshiftNorm
+    cmap = PlotRedshiftCmap
 
     fig, ax = plt.subplots(1, 1, constrained_layout=True, dpi=STD_DPI, figsize=(6.8, 4.8))
     n_tracks = 0
@@ -804,10 +712,7 @@ def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
         if z_out < 3.0:
             continue
         track = plot_rows[plot_rows["z_out"] == float(z_out)].copy()
-        # Solid curves include every finite central-BH row; dashed curves and bands use the same statistic after strict M_SMBH_final > 100 M_sun selection.
-        qualified_track = track.loc[track["M_SMBH_final"] > FIG01_DASHED_BH_THRESHOLD_MSUN].copy()
-        if len(qualified_track) == 0:
-            print(f"Fig. 01 qualified track omitted at z={float(z_out):.6g}: no central BH with M_SMBH_final > {FIG01_DASHED_BH_THRESHOLD_MSUN:g} M_sun.")
+        # Retain the existing all-row mean and scatter; no BH-mass threshold is applied.
         binned = _bin_track(track, edges, "logMstar_z_smhm_msun")
         if len(binned) == 0:
             continue
@@ -820,33 +725,11 @@ def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
         std_mass = binned.loc[valid, "std_mass"].to_numpy(dtype=float)
         colour = cmap(norm(float(z_out)))
         ax.fill_between(x, np.maximum(mean_mass - std_mass, mean_mass * 1.0e-3), np.maximum(mean_mass + std_mass, mean_mass * 1.0e-3), color=colour, alpha=0.18, edgecolor="none")
-        ax.plot(x, mean_mass, c=colour, ls="--", lw=1.5, zorder=2)
+        ax.plot(x, mean_mass, c=colour, ls="-", lw=1.5, zorder=2)
         n_tracks += 1
-        if len(qualified_track) == 0:
-            continue
-        qualified_binned = _bin_track(qualified_track, edges, "logMstar_z_smhm_msun")
-        if len(qualified_binned) == 0:
-            print(f"Fig. 01 qualified track omitted at z={float(z_out):.6g}: no finite qualified stellar-mass bins.")
-            continue
-        qualified_bin_index = np.searchsorted(edges, qualified_binned["logx_center"].to_numpy(dtype=float), side="right") - 1
-        qualified_mean = np.full(len(edges) - 1, np.nan, dtype=float)
-        qualified_std = np.full(len(edges) - 1, np.nan, dtype=float)
-        qualified_mean[qualified_bin_index] = qualified_binned["mean_mass"].to_numpy(dtype=float)
-        qualified_std[qualified_bin_index] = qualified_binned["std_mass"].to_numpy(dtype=float)
-        qualified_valid = np.isfinite(qualified_mean) & (qualified_mean > 0.0)
-        if not np.any(qualified_valid):
-            continue
-        qualified_x = np.power(10.0, 0.5 * (edges[:-1] + edges[1:]))
-        qualified_lower = np.full(len(qualified_x), np.nan, dtype=float)
-        qualified_upper = np.full(len(qualified_x), np.nan, dtype=float)
-        qualified_lower[qualified_valid] = np.maximum(qualified_mean[qualified_valid] - qualified_std[qualified_valid], qualified_mean[qualified_valid] * 1.0e-3)
-        qualified_upper[qualified_valid] = np.maximum(qualified_mean[qualified_valid] + qualified_std[qualified_valid], qualified_mean[qualified_valid] * 1.0e-3)
-        ax.fill_between(qualified_x, qualified_lower, qualified_upper, color=colour, alpha=FIG01_DASHED_SCATTER_ALPHA, edgecolor="none", zorder=1)
-        ax.plot(qualified_x, np.where(qualified_valid, qualified_mean, np.nan), c=colour, ls="-", lw=2.0, zorder=2)
     if n_tracks == 0:
         raise ValueError("All binned central-BH tracks are empty or non-positive for Fig. 01.")
-    ax.plot([], [], c="black", ls="--", lw=1.5, label="Model")
-    ax.plot([], [], c="black", ls="-", lw=2.0, label=r"Model ($M_\bullet > 100~M_\odot$)")
+    ax.plot([], [], c="black", ls="-", lw=1.5, label="Model")
 
     colour_bar = fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, aspect=30, pad=0.0)
     colour_bar.set_label(r"Redshift $z$")
@@ -863,7 +746,7 @@ def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
         if 1.0e2 < label_y < 1.0e11:
             ax.text(label_x, label_y, rf"$M_{{\rm BH}}/M_\ast={ratio:g}$", color="#31a354", fontsize=8.5, rotation=33.0, ha="center", va="bottom", clip_on=True, zorder=3)
     if observations is not None and len(observations) > 0:
-        _plot_mbh_mstar_observations(ax, observations, norm, cmap)
+        _plot_mbh_mstar_observations(ax=ax, observations=observations, norm=norm, cmap=cmap)
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel(r"Stellar mass $M_\star (z)$ [$M_\odot$]")
@@ -871,12 +754,11 @@ def plot_fig01_mbh_mstar(summary_by_z, observations, mass_bin_width_dex):
     ax.set_xlim(left=10.0**5, right=10.0**x_limit_edges[-1])
     ax.set_ylim(bottom=1.0e2, top=1.0e10)
     ax.grid(True, alpha=0.3, linestyle=":", which="both")
-    legend = ax.legend(loc="upper left", fontsize=6.2, frameon=False, framealpha=0.85, ncol=2)
-    for legend_text in legend.get_texts():
-        if legend_text.get_text() == r"Model ($M_\bullet > 100~M_\odot$)":
-            legend_text.set_usetex(False)
+    ax.legend(loc="upper left", fontsize=6.2, frameon=False, framealpha=0.85, ncol=2)
     ax.tick_params(direction="in", right=True, top=True, which="both")
+    AddHaloMassAxis(Ax=ax)
     return fig
+
 def _weighted_density_inputs(masses, weights):
     masses = np.asarray(masses, dtype=float)
     if weights is None:
@@ -1044,139 +926,6 @@ def _fig02_project_bhseed_events(final_gc, volume_cmpc3):
         "outside_high_raw_count": int(np.count_nonzero(outside_high_mask)),
         "outside_high_effective_count": float(np.sum(positive_weights[outside_high_mask])),
     }
-def _fig04_project_central_bh_densities(summary_by_z, volume_cmpc3, mass_column="M_SMBH_init"):
-    """Project one weighted central M_SMBH_init state per halo and snapshot."""
-
-    if not isinstance(summary_by_z, pd.DataFrame):
-        raise ValueError("Fig. 04 central-state projection requires haloSummaryByZ as a pandas DataFrame.")
-    mass_aliases = {
-        "M_SMBH_init": "central_bh_mass_init_msun",
-        "central_bh_mass_init_msun": "M_SMBH_init",
-    }
-    source_mass_column = mass_column if mass_column in summary_by_z.columns else mass_aliases.get(mass_column)
-    if source_mass_column not in summary_by_z.columns:
-        raise ValueError(f"haloSummaryByZ is missing the requested central mass column {mass_column!r}.")
-    if "redshift" in summary_by_z.columns:
-        redshift_column = "redshift"
-    elif "z_out" in summary_by_z.columns:
-        redshift_column = "z_out"
-    else:
-        raise ValueError("Fig. 04 central-state projection requires redshift or z_out in haloSummaryByZ.")
-    required = ["halo_id_z0", redshift_column, source_mass_column, "volume_weight_tng50"]
-    missing = [name for name in required if name not in summary_by_z.columns]
-    if missing:
-        raise ValueError(f"haloSummaryByZ is missing Fig. 04 central-state columns: {missing}")
-    if len(summary_by_z) == 0:
-        raise ValueError("Fig. 04 central-state projection cannot use an empty haloSummaryByZ.")
-
-    table = summary_by_z.loc[:, required].copy()
-    table["halo_id_z0"] = _integer_values(table["halo_id_z0"], "Fig. 04 central-state halo IDs", non_negative=True)
-    for column in required:
-        if column != "halo_id_z0":
-            table[column] = pd.to_numeric(table[column], errors="coerce")
-    halo_id = table["halo_id_z0"].to_numpy(dtype=np.int64)
-    redshift = table[redshift_column].to_numpy(dtype=float)
-    central_mass = table[source_mass_column].to_numpy(dtype=float)
-    weights = table["volume_weight_tng50"].to_numpy(dtype=float)
-    if np.any(~np.isfinite(redshift)) or np.any(redshift < 0.0):
-        raise ValueError("Fig. 04 central states require finite non-negative output redshifts.")
-    if np.any(~np.isfinite(central_mass)) or np.any(central_mass < 0.0):
-        raise ValueError("Fig. 04 central M_SMBH_init states must be finite and non-negative.")
-    if np.any(~np.isfinite(weights)) or np.any(weights <= 0.0):
-        raise ValueError("Fig. 04 central-state inherited volume weights must be finite and strictly positive.")
-    volume_cmpc3 = float(volume_cmpc3)
-    if not np.isfinite(volume_cmpc3) or volume_cmpc3 <= 0.0:
-        raise ValueError("Fig. 04 central-state reference volume must be finite and strictly positive.")
-
-    key_table = pd.DataFrame({"halo_id_z0": halo_id, "redshift": redshift})
-    if key_table.duplicated().any():
-        duplicate_keys = key_table.loc[key_table.duplicated(keep=False)].drop_duplicates().to_dict("records")
-        raise ValueError(f"Fig. 04 central projection requires one state per (halo_id_z0, redshift); duplicates={duplicate_keys[:10]}.")
-
-    bin_edges = np.asarray(FIG04_CENTRAL_LOGM_BIN_EDGES, dtype=float)
-    if (
-        len(bin_edges) != 81
-        or not np.isclose(bin_edges[0], 0.0, rtol=0.0, atol=1.0e-12)
-        or not np.isclose(bin_edges[-1], 8.0, rtol=0.0, atol=1.0e-12)
-        or np.any(~np.isfinite(bin_edges))
-        or np.any(np.diff(bin_edges) <= 0.0)
-        or not np.allclose(np.diff(bin_edges), 0.1, rtol=0.0, atol=1.0e-12)
-    ):
-        raise RuntimeError("Fig. 04 central-state mass grid is not the validated 0.0--8.0 dex sequence.")
-    bin_centres = 0.5 * (bin_edges[:-1] + bin_edges[1:])
-    bin_width = np.diff(bin_edges)
-    positive = central_mass > 0.0
-    if not np.any(positive):
-        raise ValueError("Fig. 04 found no positive M_SMBH_init central states.")
-    positive_log_mass = np.log10(central_mass[positive])
-    if np.any(~np.isfinite(positive_log_mass)):
-        raise ValueError("Fig. 04 positive central M_SMBH_init states have non-finite logarithms.")
-    if np.any(positive_log_mass < bin_edges[0] - 1.0e-12) or np.any(positive_log_mass > bin_edges[-1] + 1.0e-12):
-        offending = central_mass[positive][(positive_log_mass < bin_edges[0] - 1.0e-12) | (positive_log_mass > bin_edges[-1] + 1.0e-12)]
-        raise ValueError(f"Fig. 04 positive central M_SMBH_init states lie outside the fixed 0--8 dex mass grid: {offending[:10].tolist()}")
-
-    redshift_values = np.sort(np.unique(redshift))
-    densities = []
-    raw_counts = []
-    effective_counts = []
-    positive_raw_counts = []
-    positive_effective_counts = []
-    zero_raw_counts = []
-    zero_effective_counts = []
-    identity_tolerance = 1.0e-10
-    for redshift_value in redshift_values:
-        snapshot = redshift == float(redshift_value)
-        positive_snapshot = snapshot & positive
-        zero_snapshot = snapshot & (central_mass == 0.0)
-        snapshot_log_mass = np.log10(central_mass[positive_snapshot]) if np.any(positive_snapshot) else np.asarray([], dtype=float)
-        snapshot_weights = weights[positive_snapshot]
-        snapshot_raw, _ = np.histogram(snapshot_log_mass, bins=bin_edges)
-        snapshot_effective, _ = np.histogram(snapshot_log_mass, bins=bin_edges, weights=snapshot_weights)
-        if int(np.sum(snapshot_raw)) != int(np.count_nonzero(positive_snapshot)):
-            raise ValueError(f"Fig. 04 central histogram dropped positive states at z={float(redshift_value):.6g}.")
-        positive_effective = float(np.sum(snapshot_weights))
-        if not np.isclose(float(np.sum(snapshot_effective)), positive_effective, rtol=identity_tolerance, atol=identity_tolerance):
-            raise ValueError(f"Fig. 04 central histogram weights failed at z={float(redshift_value):.6g}.")
-        densities.append(snapshot_effective.astype(float) / (volume_cmpc3 * bin_width))
-        raw_counts.append(snapshot_raw.astype(int, copy=False))
-        effective_counts.append(snapshot_effective.astype(float, copy=False))
-        positive_raw_counts.append(int(np.count_nonzero(positive_snapshot)))
-        positive_effective_counts.append(positive_effective)
-        zero_raw_counts.append(int(np.count_nonzero(zero_snapshot)))
-        zero_effective_counts.append(float(np.sum(weights[zero_snapshot])))
-
-    positive_raw_counts = np.asarray(positive_raw_counts, dtype=int)
-    positive_effective_counts = np.asarray(positive_effective_counts, dtype=float)
-    zero_raw_counts = np.asarray(zero_raw_counts, dtype=int)
-    zero_effective_counts = np.asarray(zero_effective_counts, dtype=float)
-    densities = np.asarray(densities, dtype=float)
-    raw_counts = np.asarray(raw_counts, dtype=int)
-    effective_counts = np.asarray(effective_counts, dtype=float)
-    if int(np.sum(raw_counts)) != int(np.sum(positive_raw_counts)):
-        raise ValueError("Fig. 04 central per-bin raw counts do not equal the positive-state inventory.")
-    if not np.isclose(float(np.sum(effective_counts)), float(np.sum(positive_effective_counts)), rtol=identity_tolerance, atol=identity_tolerance):
-        raise ValueError("Fig. 04 central per-bin effective counts do not equal the positive-state inventory.")
-    positive_redshift_indices = np.flatnonzero(positive_raw_counts > 0)
-    if len(positive_redshift_indices) == 0:
-        raise ValueError("Fig. 04 found no output redshift with a positive M_SMBH_init central state.")
-    return {
-        "redshifts": redshift_values.astype(float),
-        "plotted_redshifts": redshift_values[positive_redshift_indices].astype(float),
-        "positive_redshift_indices": positive_redshift_indices.astype(int),
-        "omitted_redshifts": redshift_values[positive_raw_counts == 0].astype(float),
-        "log10_mass_bin_edges": bin_edges,
-        "log10_mass_bin_centres": bin_centres,
-        "mass_bin_centres_msun": np.power(10.0, bin_centres),
-        "densities": densities,
-        "raw_counts": raw_counts,
-        "effective_counts": effective_counts,
-        "positive_raw_counts": positive_raw_counts,
-        "positive_effective_counts": positive_effective_counts,
-        "zero_raw_counts": zero_raw_counts,
-        "zero_effective_counts": zero_effective_counts,
-        "volume_cmpc3": volume_cmpc3,
-        "mass_column": str(mass_column),
-    }
 def _plot_values(values):
     out = np.asarray(values, dtype=float).copy()
     out[~np.isfinite(out) | (out <= 0.0)] = np.nan
@@ -1292,92 +1041,6 @@ def plot_fig03_bhmfs(bhmf_data, summary_by_z):
     inventory["plot_y_limits"] = (y_min, y_max)
     inventory["infinite_lower_count"] = int(np.count_nonzero(np.isposinf(marker_rows["sigma_Phi_low [lgM☉⁻¹Mpc⁻³]"].to_numpy(dtype=float))))
     return fig, inventory
-def plot_fig04_bhsmf(chen_data, summary_by_z, volume_cmpc3=BHMF_REFERENCE_VOLUME_CMPC3):
-    """Plot the Chen+2026 reference curves and the central This work curve."""
-
-    if not isinstance(chen_data, dict) or "by_role" not in chen_data:
-        raise ValueError("Fig. 04 requires the structured output of load_chen2026_fig05a_seed_mass_functions().")
-    chen_curves = chen_data["by_role"]
-    missing_roles = [role for role in FIG04_CHEN_CURVE_ROLES if role not in chen_curves]
-    if missing_roles:
-        raise ValueError(f"Fig. 04 Chen+2026 data is missing curve roles: {missing_roles}")
-    central_projection = _fig04_project_central_bh_densities(summary_by_z, volume_cmpc3=volume_cmpc3, mass_column="M_SMBH_init")
-    central_x = central_projection["mass_bin_centres_msun"]
-    central_z_values = central_projection["plotted_redshifts"]
-    colour_redshifts = central_z_values
-    cmap = mpl.cm.jet
-    norm = mpl.colors.Normalize(vmin=float(colour_redshifts[0]) - 0.5, vmax=float(colour_redshifts[0]) + 0.5) if len(colour_redshifts) == 1 else mpl.colors.Normalize(vmin=float(colour_redshifts.min()), vmax=float(colour_redshifts.max()))
-
-    fig, ax = plt.subplots(1, 1, constrained_layout=True, dpi=STD_DPI, figsize=(6.8, 5.0))
-    central = chen_curves["all_seeds_central"]
-    lower = chen_curves["all_seeds_lower_envelope"]
-    upper = chen_curves["all_seeds_upper_envelope"]
-    x_chen = np.power(10.0, central["log10_mbh_seed_msun"].to_numpy(dtype=float))
-    y_central = central["phi_mpc3_dex1"].to_numpy(dtype=float)
-    y_lower = lower["phi_mpc3_dex1"].to_numpy(dtype=float)
-    y_upper = upper["phi_mpc3_dex1"].to_numpy(dtype=float)
-    ax.fill_between(x_chen, y_lower, y_upper, color="#9e9e9e", alpha=0.35, linewidth=0.0, zorder=1)
-    ax.plot(x_chen, y_lower, c="#9e9e9e", lw=0.65, zorder=2)
-    ax.plot(x_chen, y_upper, c="#9e9e9e", lw=0.65, zorder=2)
-    ax.plot(x_chen, y_central, c="#000000", lw=1.6, zorder=3)
-    for role in FIG04_CHEN_VISIBLE_CURVE_ROLES:
-        curve = chen_curves[role]
-        x_curve = np.power(10.0, curve["log10_mbh_seed_msun"].to_numpy(dtype=float))
-        y_curve = curve["phi_mpc3_dex1"].to_numpy(dtype=float)
-        ax.plot(x_curve, y_curve, c=str(curve["colour"].iloc[0]), ls=str(curve["linestyle"].iloc[0]), lw=1.25, zorder=3)
-
-    for redshift, row_index in zip(central_z_values, central_projection["positive_redshift_indices"]):
-        density = central_projection["densities"][int(row_index)]
-        if not np.any(density > 0.0):
-            continue
-        ax.plot(central_x, _plot_values(density), c=cmap(norm(float(redshift))), ls="-", lw=1.8, alpha=0.95, zorder=4)
-
-    positive_x = [x_chen]
-    positive_y = [y_central, y_lower, y_upper]
-    for role in FIG04_CHEN_VISIBLE_CURVE_ROLES:
-        curve = chen_curves[role]
-        positive_x.append(np.power(10.0, curve["log10_mbh_seed_msun"].to_numpy(dtype=float)))
-        positive_y.append(curve["phi_mpc3_dex1"].to_numpy(dtype=float))
-    for row_index in central_projection["positive_redshift_indices"]:
-        central_density = central_projection["densities"][int(row_index)]
-        positive_mask = central_density > 0.0
-        if np.any(positive_mask):
-            positive_x.append(central_x[positive_mask])
-            positive_y.append(central_density[positive_mask])
-    x_positive = np.concatenate([values[np.isfinite(values) & (values > 0.0)] for values in positive_x])
-    y_positive = np.concatenate([values[np.isfinite(values) & (values > 0.0)] for values in positive_y])
-    if len(x_positive) == 0 or len(y_positive) == 0:
-        raise ValueError("Fig. 04 cannot determine finite positive plot limits.")
-    ax.set_xlim(float(np.min(x_positive) / 1.35), float(np.max(x_positive) * 1.35))
-    y_min = 1.0e-6
-    y_max = float(np.max(y_positive) * 1.6)
-    if not np.isfinite(y_max) or y_max <= y_min:
-        raise ValueError(f"Fig. 04 visible curves do not extend above the requested y-axis floor {y_min:.1e}.")
-    ax.set_ylim(y_min, y_max)
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.set_xlabel(r"Seed mass $M_{\rm BH,seed}\ [M_{\odot}]$")
-    ax.set_ylabel(r"$\Phi\ [\mathrm{Mpc}^{-3}\,\mathrm{dex}^{-1}]$")
-    ax.text(0.03, 0.97, "Central initial seed states\nTNG100 objects use approved parent-halo volume weights\nThis work: one central $M_{\\rm SMBH,init}$ state per halo per output snapshot\n(not an additional $M_{\\rm IMBH,init}$ event)", transform=ax.transAxes, fontsize=6.2, color="0.25", va="top")
-
-    source_handles = [
-        Line2D([], [], color="#000000", lw=1.6, label="All seeds"),
-        Patch(facecolor="#9e9e9e", edgecolor="none", alpha=0.35, label="All seeds envelope"),
-    ]
-    for role in FIG04_CHEN_VISIBLE_CURVE_ROLES:
-        curve = chen_curves[role]
-        source_handles.append(Line2D([], [], color=str(curve["colour"].iloc[0]), ls=str(curve["linestyle"].iloc[0]), lw=1.25, label=str(curve["curve_label"].iloc[0])))
-    source_legend = ax.legend(handles=source_handles, title="Chen+2026", frameon=False, fontsize=6.7, title_fontsize=7.4, loc="upper right", ncol=1, borderaxespad=0.3)
-    ax.add_artist(source_legend)
-    ax.legend(handles=[Line2D([], [], color="black", ls="-", lw=1.8, label="This work")], frameon=False, fontsize=7.0, loc="lower left", ncol=1, borderaxespad=0.3)
-
-    colour_bar = fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, aspect=30, pad=0.0)
-    colour_bar.set_label("Redshift z")
-    if len(colour_redshifts) == 1:
-        colour_bar.set_ticks([float(colour_redshifts[0])])
-    ax.grid(True, alpha=0.3, linestyle=":", which="both")
-    ax.tick_params(direction="in", right=True, top=True, which="both")
-    return fig, {"central": central_projection, "colour_redshifts": colour_redshifts}
 def plot_fig02_bhseed_history(chen_data, final_gc, volume_cmpc3=BHMF_REFERENCE_VOLUME_CMPC3):
     """Plot the unpartitioned final-GC IMBH-seed formation history."""
 
@@ -1434,12 +1097,53 @@ def plot_fig02_bhseed_history(chen_data, final_gc, volume_cmpc3=BHMF_REFERENCE_V
     if np.any(np.diff(cumulative_density) > 1.0e-12 * max(1.0, float(np.max(cumulative_density)))):
         raise ValueError("Fig. 02 cumulative seed density is not non-increasing with redshift.")
 
+    # Count a seeded GC once, at its first 1 pc sink on any branch.
+    ArrivedRows = final_gc.iloc[events["positive_indices"]]
+    for Name in ("gc_index_halo", "lookback_time_final_gyr"):
+        if Name not in ArrivedRows:
+            raise ValueError(f"Fig. 02 first arrivals require {Name}.")
+    ArrivalKeys = pd.DataFrame({
+        "Halo": events["halo_id_z0"],
+        "GC": _integer_values(ArrivedRows["gc_index_halo"], "Fig. 02 arrival GC indices", non_negative=True),
+    })
+    if ArrivalKeys.duplicated().any():
+        raise ValueError("Fig. 02 contains duplicate seed identities.")
+    ArrivalMask = np.isin(events["status"], [-1, -2])
+    PresentAgeGyr = float(Redshift2CosmicAge(z=0.0, time_unit="Gyr"))
+    ArrivalAgeGyr = PresentAgeGyr - pd.to_numeric(
+        ArrivedRows["lookback_time_final_gyr"], errors="raise",
+    ).to_numpy(dtype=float)[ArrivalMask]
+    FormationAgeGyr = events["formation_time_gyr"][ArrivalMask]
+    if (
+        np.any(~np.isfinite(ArrivalAgeGyr))
+        or np.any(ArrivalAgeGyr <= 0.0)
+        or np.any(ArrivalAgeGyr > PresentAgeGyr + 1.0e-8)
+        or np.any(ArrivalAgeGyr < FormationAgeGyr - 1.0e-8)
+    ):
+        raise ValueError("Fig. 02 contains invalid or pre-birth first-sink times.")
+    ArrivalAgeGyr = np.clip(ArrivalAgeGyr, FormationAgeGyr, PresentAgeGyr)
+    ArrivalX = np.log10(1.0 + np.asarray([
+        CosmicAge2Redshift(t=float(Age), time_unit="Gyr") for Age in ArrivalAgeGyr
+    ], dtype=float))
+    ArrivalWeights = events["weights"][ArrivalMask]
+    ArrivalCounts = np.histogram(ArrivalX, bins=rate_edges, weights=ArrivalWeights)[0]
+    ArrivalRate = ArrivalCounts / (volume_cmpc3 * rate_bin_widths)
+    ArrivalCumulative = np.asarray([
+        np.sum(ArrivalWeights[ArrivalX > Value]) / volume_cmpc3 for Value in rate_x
+    ])
+    ArrivalDisplay = (ArrivalX >= x_left) & (ArrivalX <= x_right)
+    if not np.isclose(
+        np.sum(ArrivalRate * rate_bin_widths),
+        np.sum(ArrivalWeights[ArrivalDisplay]) / volume_cmpc3, rtol=1.0e-12, atol=1.0e-15,
+    ):
+        raise ValueError("Fig. 02 first-arrival density normalization failed.")
+
     reference_values = {"a": [], "d": []}
     for panel in ("a", "d"):
         for role in FIG02_CHEN_CURVE_ROLES:
             reference_values[panel].append(chen_data["by_panel"][panel][role]["value_mpc3"].to_numpy(dtype=float))
-    top_values = np.concatenate(reference_values["a"] + [rate_density[rate_density > 0.0]])
-    bottom_values = np.concatenate(reference_values["d"] + [cumulative_density[cumulative_density > 0.0]])
+    top_values = np.concatenate(reference_values["a"] + [rate_density[rate_density > 0.0], ArrivalRate[ArrivalRate > 0.0]])
+    bottom_values = np.concatenate(reference_values["d"] + [cumulative_density[cumulative_density > 0.0], ArrivalCumulative[ArrivalCumulative > 0.0]])
     if len(top_values) == 0 or len(bottom_values) == 0:
         raise ValueError("Fig. 02 cannot determine finite positive y-axis limits.")
     top_values = top_values[np.isfinite(top_values) & (top_values > 0.0)]
@@ -1484,6 +1188,10 @@ def plot_fig02_bhseed_history(chen_data, final_gc, volume_cmpc3=BHMF_REFERENCE_V
             label="_nolegend_",
             zorder=5,
         )
+        ArrivalValues = ArrivalRate if panel == "a" else ArrivalCumulative
+        ax.plot(model_x, np.where(ArrivalValues > 0.0, ArrivalValues, np.nan),
+                color="#e66101", linestyle="--", linewidth=FIG02_MODEL_LINEWIDTH,
+                drawstyle="steps-mid" if panel == "a" else "default", zorder=6)
         ax.set_yscale("log")
         ax.grid(True, alpha=0.3, linestyle=":", which="both")
         ax.tick_params(direction="in", right=True, top=True, which="both")
@@ -1506,12 +1214,15 @@ def plot_fig02_bhseed_history(chen_data, final_gc, volume_cmpc3=BHMF_REFERENCE_V
             lw=FIG02_REFERENCE_LINEWIDTH, label=FIG02_CHEN_CURVE_LABELS[role],
         )
     axes[0].legend(
-        handles=[source_handles[role] for role in FIG02_CHEN_CURVE_ROLES[:3]],
+        handles=[source_handles[role] for role in FIG02_CHEN_CURVE_ROLES[:3]] + [
+            Line2D([], [], color="#e66101", ls="--", lw=FIG02_MODEL_LINEWIDTH, label="First arrival at 1 pc"),
+        ],
         title="Chen+2026", frameon=False, fontsize=6.9, title_fontsize=7.4,
         loc="best", ncol=1, borderaxespad=0.25,
     )
     axes[1].legend(
-        handles=[source_handles["popii"], Line2D([], [], color=FIG02_MODEL_COLOUR, lw=FIG02_MODEL_LINEWIDTH, label="This work")],
+        handles=[source_handles["popii"], Line2D([], [], color=FIG02_MODEL_COLOUR, lw=FIG02_MODEL_LINEWIDTH, label="This work"),
+                 Line2D([], [], color="#e66101", ls="--", lw=FIG02_MODEL_LINEWIDTH, label="First arrival at 1 pc")],
         title="Chen+2026 / model", frameon=False, fontsize=6.9, title_fontsize=7.4,
         loc="best", ncol=1, borderaxespad=0.25,
     )
@@ -1537,8 +1248,219 @@ def plot_fig02_bhseed_history(chen_data, final_gc, volume_cmpc3=BHMF_REFERENCE_V
         "expected_rate_integral": expected_rate_integral,
         "rate_bin_width": float(FIG02_RATE_LOG1PZ_BIN_WIDTH),
         "cumulative_boundary": "strict z_form > z",
+        "arrival_raw_count": int(ArrivalMask.sum()),
+        "arrival_effective_count": float(ArrivalWeights.sum()),
+        "arrival_x": ArrivalX,
+        "arrival_weights": ArrivalWeights,
+        "arrival_rate_density": ArrivalRate,
+        "arrival_cumulative_density": ArrivalCumulative,
     }
 
+
+def BuildFig04AccretingBHDensity(*, SummaryByZ, Metadata, VolumeContext):
+    """Count accreting MPB centers without extrapolating the selected halo sample."""
+    if Metadata.get("accretion_mode") != "episodic":
+        raise ValueError("Fig. 04 requires episodic accretion metadata.")
+    EddingtonRatio = check_finite_non_negative(Metadata["Eddington"], name="Fig. 04 Eddington ratio")
+    DurationMyr = check_finite_positive(Metadata["accretion_duration_myr"], name="Fig. 04 accretion episode duration [Myr]")
+    VolumeCMpc3 = check_finite_positive(VolumeContext["volume_tng50_cmpc3"], name="Fig. 04 TNG50 volume")
+    Data = SummaryByZ[["halo_id_z0", "redshift", "central_bh_mass_final_msun", "volume_weight_tng50"]].copy()
+    if Data.empty or Data.duplicated(["halo_id_z0", "redshift"]).any():
+        raise ValueError("Fig. 04 needs nonempty, unique halo/redshift records.")
+    if (
+        not np.isfinite(Data[["redshift", "central_bh_mass_final_msun", "volume_weight_tng50"]].to_numpy(dtype=float)).all()
+        or (Data["redshift"] < 0.0).any()
+        or (Data["central_bh_mass_final_msun"] < 0.0).any()
+        or (Data["volume_weight_tng50"] <= 0.0).any()
+    ):
+        raise ValueError("Fig. 04 received invalid redshifts, central masses, or volume weights.")
+    TreeNames = VolumeContext["lookup"].set_index("halo_id_z0")["fixed_tree_basename"]
+    if not TreeNames.index.is_unique:
+        raise ValueError("Fig. 04 lookup contains duplicate parent halo IDs.")
+    FinalTimeGyr = float(Redshift2CosmicAge(z=float(Metadata["final_redshift"]), time_unit="Gyr"))
+    Data["OpenFuelingWindow"] = False
+    for HaloId, Group in Data.groupby("halo_id_z0"):
+        # Full exact-ID rows retain the first progenitors, including triggers without GC draws.
+        TreeRows = read_haloevo_mpb(Path(Metadata["tree_dir"]) / TreeNames.loc[HaloId], KeepTreeIds=True)
+        Episodes = BuildAccretionEpisodes(
+            TreeRows=TreeRows,
+            BranchId=fixed_tree_mpb_branch_id(TreeRows[:, 0], TreeRows[:, 3]),
+            P3=float(Metadata["p3"]),
+            FinalTimeGyr=FinalTimeGyr, DurationMyr=DurationMyr,
+        )
+        TimesGyr = np.asarray([Redshift2CosmicAge(z=float(Redshift), time_unit="Gyr") for Redshift in Group["redshift"]])
+        InWindow = np.zeros(len(Group), dtype=bool)
+        for StartGyr, EndGyr in Episodes:
+            # Half-open windows count overlaps once and exclude the instant fueling ends.
+            InWindow |= (TimesGyr >= StartGyr) & (TimesGyr < EndGyr)
+        Data.loc[Group.index, "OpenFuelingWindow"] = InWindow
+    Data["PositiveCentralBH"] = Data["central_bh_mass_final_msun"] > 0.0
+    Data["ActiveCentralBH"] = Data["OpenFuelingWindow"] & Data["PositiveCentralBH"] & (EddingtonRatio > 0.0)
+    Data["ActiveWeight"] = np.where(Data["ActiveCentralBH"], Data["volume_weight_tng50"], 0.0)
+    Inventory = Data.groupby("redshift", as_index=False).agg(
+        NHalos=("halo_id_z0", "size"),
+        NPositiveCentralBH=("PositiveCentralBH", "sum"),
+        NOpenFuelingWindows=("OpenFuelingWindow", "sum"),
+        NActiveCentralBH=("ActiveCentralBH", "sum"),
+        EffectiveActiveCountTNG50=("ActiveWeight", "sum"),
+    )
+    # Existing weights only correct the different TNG volumes, not mass-bin subsampling.
+    Inventory["VolumeTNG50CMpc3"] = VolumeCMpc3
+    Inventory["NumberDensityCMpc3"] = Inventory["EffectiveActiveCountTNG50"] / VolumeCMpc3
+    return Inventory, Data
+
+def PlotFig04AccretingBHDensity(*, Inventory):
+    """Overlay observed LRD densities without equating LRD selection to activity."""
+    LRD = pd.read_csv(DATA_ROOT / "LRDdensity.csv")
+    Names = [
+        "x_value [dimensionless]", "x_lower_bound [dimensionless]", "x_upper_bound [dimensionless]",
+        "y_value [Mpc^-3]", "y_lower_bound [Mpc^-3]", "y_upper_bound [Mpc^-3]",
+    ]
+    if not set(Names + ["colour", "shape", "label", "SciX"]).issubset(LRD.columns):
+        raise ValueError("LRDdensity.csv has an unexpected schema.")
+    Values = LRD[Names].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+    if np.any(~np.isfinite(Values)) or np.any(Values < 0.0) or np.any(Values[:, 3] <= 0.0):
+        raise ValueError("LRD density coordinates must be finite and nonnegative, with positive densities.")
+    Markers = {
+        "filled circle": "o", "filled triangle up": "^", "cross": "x",
+        "filled hexagon": "h", "filled pentagon": "p", "filled square": "s",
+        "filled plus": "P", "filled diamond": "D", "filled triangle down": "v",
+    }
+    if not set(LRD["shape"]).issubset(Markers):
+        raise ValueError("Unknown LRD marker shape.")
+    Fig, Ax = plt.subplots(figsize=(10.0, 5.5))
+    Ax.plot(
+        Inventory["redshift"], Inventory["NumberDensityCMpc3"],
+        color="#6a3d9a", marker="o", linewidth=2.0, label="Accreting MPB central BHs (model)",
+    )
+    Seen = set()
+    for Row, (X, XLow, XHigh, Y, YLow, YHigh) in zip(LRD.itertuples(index=False), Values):
+        Label = str(getattr(Row, "label"))
+        Color = str(getattr(Row, "colour"))
+        Marker = Markers[str(getattr(Row, "shape"))]
+        XError = None
+        if XLow != 0.0 or XHigh != 0.0:
+            if not XLow <= X <= XHigh:
+                raise ValueError(f"Invalid redshift interval for {Label}.")
+            XError = np.asarray([[X - XLow], [XHigh - X]])
+        LowerLimit = "[lower limit]" in Label
+        UpperLimit = "[upper limit]" in Label
+        YError = None
+        if LowerLimit or UpperLimit:
+            YError = np.asarray([[0.35 * Y], [0.35 * Y]])
+        elif YLow != 0.0 or YHigh != 0.0:
+            if not YLow <= Y <= YHigh:
+                raise ValueError(f"Invalid density interval for {Label}.")
+            YError = np.asarray([[Y - YLow], [YHigh - Y]])
+        Ax.errorbar(
+            [X], [Y], xerr=XError, yerr=YError, fmt=Marker, color=Color,
+            markersize=4.0, elinewidth=0.7, capsize=1.5,
+            lolims=LowerLimit, uplims=UpperLimit,
+            label=Label if Label not in Seen else "_nolegend_",
+        )
+        Seen.add(Label)
+    # Symlog displays the measured dynamic range while retaining true model zeros.
+    Positive = np.r_[Values[:, 3], Inventory.loc[Inventory["NumberDensityCMpc3"] > 0.0, "NumberDensityCMpc3"]]
+    Ax.set_yscale("symlog", linthresh=float(np.min(Positive)) / 10.0)
+    Ax.set_ylim(bottom=0.0)
+    Ax.set_xlim(0.0, max(float(Values[:, 2].max()), float(Values[:, 0].max()), float(Inventory["redshift"].max())) + 0.25)
+    Ax.set_xlabel(r"Redshift $z$")
+    Ax.set_ylabel(r"Number density $[{\rm cMpc}^{-3}]$")
+    Ax.set_title("Selected-MPB activity and observed LRD samples")
+    Ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), frameon=False, fontsize=6.0)
+    Fig.tight_layout()
+    return Fig
+
+
+def PlotFig08ResolutionBirthHalo(*, OutDir, FinalGC, Lookup):
+    Paths = sorted(Path(OutDir).glob("allcat_s-*.txt"))
+    if len(Paths) != 1:
+        raise ValueError(f"Fig. 08 requires exactly one allcat_s-*.txt in {OutDir}.")
+    Formed = _read_headered_whitespace_table(Paths[0])
+    for Name in ("hid_z0", "logMh_form", "logM_form"):
+        if Name not in Formed:
+            raise ValueError(f"Fig. 08 allcat is missing {Name}.")
+    for Name in ("halo_id_z0", "gc_index_halo", "status", "M_IMBH_init", "M_GC_final", "m_init_msun"):
+        if Name not in FinalGC:
+            raise ValueError(f"Fig. 08 finalGCs is missing {Name}.")
+    if len(Formed) != len(FinalGC):
+        raise ValueError("Fig. 08 allcat and finalGCs have different row counts.")
+
+    HaloIds = _integer_values(Formed["hid_z0"], "Fig. 08 allcat halo IDs", non_negative=True)
+    FinalIds = _integer_values(FinalGC["halo_id_z0"], "Fig. 08 final halo IDs", non_negative=True)
+    ExpectedIndex = pd.Series(HaloIds).groupby(HaloIds, sort=False).cumcount().to_numpy(dtype=np.int64) + 1
+    FinalIndex = _integer_values(FinalGC["gc_index_halo"], "Fig. 08 GC index", non_negative=True)
+    if not np.array_equal(HaloIds, FinalIds) or not np.array_equal(ExpectedIndex, FinalIndex):
+        raise ValueError("Fig. 08 finalGCs/allcat row or GC index mismatch.")
+
+    def Numeric(*, Table, Name):
+        Values = pd.to_numeric(Table[Name], errors="raise").to_numpy(dtype=float)
+        if np.any(~np.isfinite(Values)):
+            raise ValueError(f"Fig. 08 has non-finite {Name}.")
+        return Values
+
+    BirthMass = 10.0 ** Numeric(Table=Formed, Name="logMh_form")
+    InitialGC = 10.0 ** Numeric(Table=Formed, Name="logM_form")
+    if np.any(BirthMass <= 0.0) or np.any(InitialGC <= 0.0):
+        raise ValueError("Fig. 08 requires positive birth-halo and GC masses.")
+    if not np.allclose(InitialGC, Numeric(Table=FinalGC, Name="m_init_msun"), rtol=1.0e-6, atol=0.0):
+        raise ValueError("Fig. 08 initial GC masses disagree between output tables.")
+    InitialIMBH = Numeric(Table=FinalGC, Name="M_IMBH_init")
+    FinalStars = Numeric(Table=FinalGC, Name="M_GC_final")
+    if np.any(InitialIMBH < 0.0) or np.any(FinalStars < 0.0):
+        raise ValueError("Fig. 08 requires nonnegative final-stellar and seed masses.")
+    Status = _integer_values(FinalGC["status"], "Fig. 08 status")
+    if np.any(~np.isin(Status, [-2, -1, 0, 1, 2])):
+        raise ValueError("Fig. 08 has invalid GC status codes.")
+
+    Suite = pd.Series(HaloIds).map(Lookup.set_index("halo_id_z0")["simulation_key"])
+    if Suite.isna().any():
+        raise ValueError("Fig. 08 missing TNG suite provenance for some halos.")
+    Suite = Suite.to_numpy(dtype=str)
+    Channels = (
+        ("Initial GC mass", InitialGC, "#555555"),
+        ("Delivered IMBH seed mass", np.where(np.isin(Status, [-1, -2]), InitialIMBH, 0.0), "#bd3d42"),
+        ("Sink-delivered stars (lower bound)", np.where(Status == -1, FinalStars, 0.0), "#287aa1"),
+    )
+    Specs = (
+        ("tng50_1_dark", "TNG50-1-Dark", 5.384e5),
+        ("tng100_1_dark", "TNG100-1-Dark", 8.857e6),
+    )
+    Grid = np.linspace(6.0, 14.0, 161)
+    ThresholdMass = 10.0 ** Grid
+    Fig, Axes = plt.subplots(1, 2, figsize=(11.0, 4.3), sharey=True)
+    Diagnostics = {}
+    for Ax, (Key, Label, ParticleMass) in zip(Axes, Specs):
+        Mask = Suite == Key
+        Ax.set_title(Label)
+        for ChannelLabel, Weights, Color in Channels:
+            Mass = BirthMass[Mask]
+            Weight = Weights[Mask]
+            Total = float(np.sum(Weight))
+            if Total <= 0.0:
+                Diagnostics[(Key, ChannelLabel)] = None
+                continue
+            Order = np.argsort(Mass)
+            SortedMass = Mass[Order]
+            Cumulative = np.r_[0.0, np.cumsum(Weight[Order], dtype=float)]
+            Position = np.searchsorted(SortedMass, ThresholdMass, side="left")
+            Fraction = np.clip((Total - Cumulative[Position]) / Total, 0.0, 1.0)
+            Ax.plot(Grid, Fraction, lw=2.0, color=Color, label=ChannelLabel)
+            Diagnostics[(Key, ChannelLabel)] = {
+                Count: float(np.sum(Weight[Mass >= Count * ParticleMass]) / Total)
+                for Count in (100, 500)
+            }
+        for Count, LineStyle in ((100, ":"), (500, "--")):
+            Ax.axvline(np.log10(Count * ParticleMass), color="black", ls=LineStyle,
+                       lw=1.0, label=f"{Count} DM particles")
+        Ax.set_xlim(6.0, 14.0)
+        Ax.set_ylim(0.0, 1.02)
+        Ax.set_xlabel(r"$\log_{10}(M_{\rm h,form}/M_\odot)$")
+        Ax.grid(alpha=0.15)
+    Axes[0].set_ylabel(r"Fraction from birth halos with $M_{\rm h}\geq M$")
+    Axes[0].legend(loc="best", fontsize=8)
+    Fig.tight_layout()
+    return Fig, Diagnostics
 
 # MAIN FUNCTION
 def _save_figure(fig, path):
@@ -1548,123 +1470,333 @@ def _save_figure(fig, path):
     print(f"Saved {path}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Plot Kong & Li 2026 suite a (MBH--stellar-mass, seed-history, BHMF, and central BHSMF figures) from one High-z SMBH Seeds output directory.")
-    parser.add_argument("--out_dir", type=Path, required=True, help="Model output directory.")
-    parser.add_argument("--plot-dir", type=Path, default=None, help="Output plot directory. Default: <out_dir>/_plots_Kong&Li2026a.")
-    parser.add_argument("--mass-bin-width-dex", type=float, default=0.5, help="Log10 stellar-mass bin width for suite-a Fig. 01.")
-    args = parser.parse_args()
+parser = argparse.ArgumentParser(description="Plot Kong & Li 2026 suite a (MBH--stellar-mass, seed-history, BHMF, accreting central-BH density, first nuclear arrivals, AGN LF, BH-stellar growth paths, seed-birth atlas, and birth-halo resolution) from one High-z SMBH Seeds output directory.")
+parser.add_argument("--out_dir", type=Path, required=True, help="Model output directory.")
+parser.add_argument("--plot-dir", type=Path, default=None, help="Output plot directory. Default: <out_dir>/_plots_Kong&Li2026a.")
+parser.add_argument("--mass-bin-width-dex", type=float, default=0.5, help="Log10 stellar-mass bin width for suite-a Fig. 01.")
+args = parser.parse_args()
 
-    out_dir = args.out_dir.resolve()
-    plot_dir = args.plot_dir.resolve() if args.plot_dir is not None else out_dir / "_plots_Kong&Li2026a"
-    plot_dir.mkdir(parents=True, exist_ok=True)
+out_dir = args.out_dir.resolve()
+plot_dir = args.plot_dir.resolve() if args.plot_dir is not None else out_dir / "_plots_Kong&Li2026a"
+plot_dir.mkdir(parents=True, exist_ok=True)
 
-    metadata = load_run_metadata(out_dir)
-    if "N_S" not in metadata:
-        raise ValueError(f"run_metadata.json is missing required N_S: {out_dir / 'run_metadata.json'}")
-    n_s = float(metadata["N_S"])
-    if not np.isfinite(n_s) or n_s <= 0.0:
-        raise ValueError(f"run_metadata N_S must be finite and positive, got {metadata['N_S']!r}.")
-    summary_by_z = load_halo_summary_by_z(out_dir)
-    final_gc = load_final_gc(out_dir)
-    summary_by_z, final_gc, tng_volume_context = attach_tng_volume_weights(out_dir, summary_by_z, final_gc)
-    _set_tng_volume_context(tng_volume_context)
-    print(
-        f"TNG volume normalisation: catalogue={TNG_CATALOGUE_ROOT}, "
-        f"manifest_counts={tng_volume_context['manifest_counts']}, "
-        f"output_counts={tng_volume_context['output_counts']}, "
-        f"V_TNG50={tng_volume_context['volume_tng50_cmpc3']:.12g} cMpc^3, "
-        f"V_TNG100={tng_volume_context['volume_tng100_cmpc3']:.12g} cMpc^3, "
-        f"w100={tng_volume_context['tng100_weight']:.12g}."
-    )
+metadata = load_run_metadata(out_dir)
+if "N_S" not in metadata:
+    raise ValueError(f"run_metadata.json is missing required N_S: {out_dir / 'run_metadata.json'}")
+n_s = float(metadata["N_S"])
+if not np.isfinite(n_s) or n_s <= 0.0:
+    raise ValueError(f"run_metadata N_S must be finite and positive, got {metadata['N_S']!r}.")
+summary_by_z = load_halo_summary_by_z(out_dir)
+final_gc = load_final_gc(out_dir)
+summary_by_z, final_gc, tng_volume_context = attach_tng_volume_weights(out_dir, summary_by_z, final_gc)
+_set_tng_volume_context(tng_volume_context)
+print(
+    f"TNG volume normalisation: catalogue={TNG_CATALOGUE_ROOT}, "
+    f"manifest_counts={tng_volume_context['manifest_counts']}, "
+    f"output_counts={tng_volume_context['output_counts']}, "
+    f"V_TNG50={tng_volume_context['volume_tng50_cmpc3']:.12g} cMpc^3, "
+    f"V_TNG100={tng_volume_context['volume_tng100_cmpc3']:.12g} cMpc^3, "
+    f"w100={tng_volume_context['tng100_weight']:.12g}."
+)
 
-    observations = load_mbh_mstar_observations()
-    fig01 = plot_fig01_mbh_mstar(summary_by_z, observations, float(args.mass_bin_width_dex))
-    _save_figure(fig01, plot_dir / FIGURE_01_FILENAME)
+observations = load_mbh_mstar_observations()
+fig01 = plot_fig01_mbh_mstar(summary_by_z=summary_by_z, observations=observations, mass_bin_width_dex=float(args.mass_bin_width_dex))
+_save_figure(fig01, plot_dir / FIGURE_01_FILENAME)
 
-    chen_fig02_data = load_chen2026_fig06_seed_history()
-    fig02, inventory02 = plot_fig02_bhseed_history(
-        chen_fig02_data,
-        final_gc,
-        volume_cmpc3=tng_volume_context["volume_tng50_cmpc3"],
-    )
-    status_inventory02 = ", ".join(
-        f"status {int(status)}: raw={int(inventory02['status_raw_counts'][status])}, "
-        f"effective={float(inventory02['status_effective_counts'][status]):.6g}"
-        for status in sorted(inventory02["status_raw_counts"])
-    )
-    print(
-        f"Fig. 02 This work positive IMBH-seed inventory: raw={int(inventory02['raw_positive_count'])}, "
-        f"effective={float(inventory02['effective_positive_count']):.12g}; {status_inventory02}."
-    )
-    print(
-        f"Fig. 02 display z range={FIG02_DISPLAY_REDSHIFT_RANGE[0]:g}--{FIG02_DISPLAY_REDSHIFT_RANGE[1]:g}: "
-        f"raw={int(inventory02['display_raw_count'])}, effective={float(inventory02['display_effective_count']):.12g}; "
-        f"outside low-z raw/effective={int(inventory02['outside_low_raw_count'])}/{float(inventory02['outside_low_effective_count']):.12g}, "
-        f"outside high-z raw/effective={int(inventory02['outside_high_raw_count'])}/{float(inventory02['outside_high_effective_count']):.12g}; "
-        f"unsmoothed Δlog10(1+z)={FIG02_RATE_LOG1PZ_BIN_WIDTH:g}."
-    )
-    native_first_d = ", ".join(
-        f"{role}: x={float(chen_fig02_data['by_panel']['d'][role]['x_log10_1pz'].iloc[0]):.12g}, "
-        f"y={float(chen_fig02_data['by_panel']['d'][role]['value_mpc3'].iloc[0]):.12g}"
-        for role in FIG02_CHEN_CURVE_ROLES
-    )
-    print(
-        f"Fig. 02 cumulative model grid/value summary: N={len(inventory02['cumulative_x'])}, "
-        f"x={float(inventory02['cumulative_x'][0]):.12g}--{float(inventory02['cumulative_x'][-1]):.12g}, "
-        f"n={float(inventory02['cumulative_density'][0]):.12g}--{float(inventory02['cumulative_density'][-1]):.12g}, "
-        f"boundary={inventory02['cumulative_boundary']}; "
-        f"Chen+2026 panel d native first points [{native_first_d}], "
-        "endpoint-constant plotting extension to x=0; native CSV values unchanged."
-    )
-    _save_figure(fig02, plot_dir / FIGURE_02_FILENAME)
+chen_fig02_data = load_chen2026_fig06_seed_history()
+fig02, inventory02 = plot_fig02_bhseed_history(
+    chen_fig02_data,
+    final_gc,
+    volume_cmpc3=tng_volume_context["volume_tng50_cmpc3"],
+)
+status_inventory02 = ", ".join(
+    f"status {int(status)}: raw={int(inventory02['status_raw_counts'][status])}, "
+    f"effective={float(inventory02['status_effective_counts'][status]):.6g}"
+    for status in sorted(inventory02["status_raw_counts"])
+)
+print(
+    f"Fig. 02 This work positive IMBH-seed inventory: raw={int(inventory02['raw_positive_count'])}, "
+    f"effective={float(inventory02['effective_positive_count']):.12g}; {status_inventory02}."
+)
+print(
+    f"Fig. 02 display z range={FIG02_DISPLAY_REDSHIFT_RANGE[0]:g}--{FIG02_DISPLAY_REDSHIFT_RANGE[1]:g}: "
+    f"raw={int(inventory02['display_raw_count'])}, effective={float(inventory02['display_effective_count']):.12g}; "
+    f"outside low-z raw/effective={int(inventory02['outside_low_raw_count'])}/{float(inventory02['outside_low_effective_count']):.12g}, "
+    f"outside high-z raw/effective={int(inventory02['outside_high_raw_count'])}/{float(inventory02['outside_high_effective_count']):.12g}; "
+    f"unsmoothed Δlog10(1+z)={FIG02_RATE_LOG1PZ_BIN_WIDTH:g}."
+)
+native_first_d = ", ".join(
+    f"{role}: x={float(chen_fig02_data['by_panel']['d'][role]['x_log10_1pz'].iloc[0]):.12g}, "
+    f"y={float(chen_fig02_data['by_panel']['d'][role]['value_mpc3'].iloc[0]):.12g}"
+    for role in FIG02_CHEN_CURVE_ROLES
+)
+print(
+    f"Fig. 02 cumulative model grid/value summary: N={len(inventory02['cumulative_x'])}, "
+    f"x={float(inventory02['cumulative_x'][0]):.12g}--{float(inventory02['cumulative_x'][-1]):.12g}, "
+    f"n={float(inventory02['cumulative_density'][0]):.12g}--{float(inventory02['cumulative_density'][-1]):.12g}, "
+    f"boundary={inventory02['cumulative_boundary']}; "
+    f"Chen+2026 panel d native first points [{native_first_d}], "
+    "endpoint-constant plotting extension to x=0; native CSV values unchanged."
+)
+_save_figure(fig02, plot_dir / FIGURE_02_FILENAME)
 
-    bhmf_data = load_bhmf_data()
-    fig03, inventory03 = plot_fig03_bhmfs(bhmf_data, summary_by_z)
-    counts03 = ", ".join(f"z={z:.6g}: {n}" for z, n in sorted(inventory03["this_work_by_z"].items()))
-    effective_counts03 = ", ".join(f"z={z:.6g}: {n:.6g}" for z, n in sorted(inventory03["this_work_effective_by_z"].items()))
-    invalid_counts03 = ", ".join(f"z={z:.6g}: {n}" for z, n in sorted(inventory03["invalid_mass_by_z"].items()) if n > 0)
-    out_of_range_counts03 = ", ".join(
-        f"z={z:.6g}: raw={inventory03['out_of_range_raw_by_z'][z]}, effective={inventory03['out_of_range_effective_by_z'][z]:.6g}"
-        for z in sorted(inventory03["out_of_range_raw_by_z"])
-        if inventory03["out_of_range_raw_by_z"][z] > 0
-    )
-    summary_z_values03 = pd.to_numeric(summary_by_z["z_out"], errors="coerce").to_numpy(dtype=float)
-    low_redshifts03 = np.sort(np.unique(summary_z_values03[summary_z_values03 <= FIG03_MIN_MODEL_REDSHIFT_EXCLUSIVE]))
-    omitted_no_positive03 = ", ".join(f"{float(z):.6g}" for z in inventory03["omitted_no_positive_redshifts"])
-    omitted_no_visible03 = ", ".join(f"{float(z):.6g}" for z in inventory03["omitted_no_visible_density_redshifts"])
-    print(f"Fig. 03 excluded model output redshifts z<=3: [{', '.join(f'{float(z):.6g}' for z in low_redshifts03)}].")
-    print(f"Fig. 03 This work positive-BH inventory: {counts03}.")
-    print(f"Fig. 03 This work effective inventory: {effective_counts03}.")
-    print(f"Fig. 03 invalid M_SMBH_final rows omitted: [{invalid_counts03}].")
-    print(f"Fig. 03 positive masses outside plotted mass range: [{out_of_range_counts03}].")
-    print(f"Fig. 03 omitted redshifts with no positive mass: [{omitted_no_positive03}].")
-    print(f"Fig. 03 omitted redshifts with no visible density: [{omitted_no_visible03}].")
-    _save_figure(fig03, plot_dir / FIGURE_03_FILENAME)
+bhmf_data = load_bhmf_data()
+fig03, inventory03 = plot_fig03_bhmfs(bhmf_data, summary_by_z)
+counts03 = ", ".join(f"z={z:.6g}: {n}" for z, n in sorted(inventory03["this_work_by_z"].items()))
+effective_counts03 = ", ".join(f"z={z:.6g}: {n:.6g}" for z, n in sorted(inventory03["this_work_effective_by_z"].items()))
+invalid_counts03 = ", ".join(f"z={z:.6g}: {n}" for z, n in sorted(inventory03["invalid_mass_by_z"].items()) if n > 0)
+out_of_range_counts03 = ", ".join(
+    f"z={z:.6g}: raw={inventory03['out_of_range_raw_by_z'][z]}, effective={inventory03['out_of_range_effective_by_z'][z]:.6g}"
+    for z in sorted(inventory03["out_of_range_raw_by_z"])
+    if inventory03["out_of_range_raw_by_z"][z] > 0
+)
+summary_z_values03 = pd.to_numeric(summary_by_z["z_out"], errors="coerce").to_numpy(dtype=float)
+low_redshifts03 = np.sort(np.unique(summary_z_values03[summary_z_values03 <= FIG03_MIN_MODEL_REDSHIFT_EXCLUSIVE]))
+omitted_no_positive03 = ", ".join(f"{float(z):.6g}" for z in inventory03["omitted_no_positive_redshifts"])
+omitted_no_visible03 = ", ".join(f"{float(z):.6g}" for z in inventory03["omitted_no_visible_density_redshifts"])
+print(f"Fig. 03 excluded model output redshifts z<=3: [{', '.join(f'{float(z):.6g}' for z in low_redshifts03)}].")
+print(f"Fig. 03 This work positive-BH inventory: {counts03}.")
+print(f"Fig. 03 This work effective inventory: {effective_counts03}.")
+print(f"Fig. 03 invalid M_SMBH_final rows omitted: [{invalid_counts03}].")
+print(f"Fig. 03 positive masses outside plotted mass range: [{out_of_range_counts03}].")
+print(f"Fig. 03 omitted redshifts with no positive mass: [{omitted_no_positive03}].")
+print(f"Fig. 03 omitted redshifts with no visible density: [{omitted_no_visible03}].")
+_save_figure(fig03, plot_dir / FIGURE_03_FILENAME)
 
-    chen_fig04_data = load_chen2026_fig05a_seed_mass_functions()
-    fig04, inventory04 = plot_fig04_bhsmf(
-        chen_fig04_data,
-        summary_by_z,
-        volume_cmpc3=tng_volume_context["volume_tng50_cmpc3"],
+if metadata.get("accretion_mode") == "episodic":
+    Inventory04, ActiveCentralBHRows = BuildFig04AccretingBHDensity(
+        SummaryByZ=summary_by_z, Metadata=metadata, VolumeContext=tng_volume_context,
     )
-    central_inventory04 = inventory04["central"]
-    plotted_central_indices04 = set(int(value) for value in central_inventory04["positive_redshift_indices"])
-    for index, redshift in enumerate(central_inventory04["redshifts"]):
+    Fig04 = PlotFig04AccretingBHDensity(Inventory=Inventory04)
+    for Row04 in Inventory04.itertuples(index=False):
         print(
-            f"Fig. 04 This work inventory z={float(redshift):.6g}: "
-            f"positive raw={int(central_inventory04['positive_raw_counts'][index])}, "
-            f"positive effective={float(central_inventory04['positive_effective_counts'][index]):.6g}, "
-            f"zero raw={int(central_inventory04['zero_raw_counts'][index])}, "
-            f"zero effective={float(central_inventory04['zero_effective_counts'][index]):.6g}, "
-            f"plotted positive curve={index in plotted_central_indices04}."
+            f"Fig. 04 z={Row04.redshift:g}: active raw={Row04.NActiveCentralBH}, "
+            f"effective={Row04.EffectiveActiveCountTNG50:.12g}, "
+            f"V_TNG50={Row04.VolumeTNG50CMpc3:.12g} cMpc^3, "
+            f"sample contribution={Row04.NumberDensityCMpc3:.12g} cMpc^-3."
         )
-    print(
-        f"Fig. 04 reference volume: {inventory04['central']['volume_cmpc3']:.12g} cMpc^3; "
-        "positive central M_SMBH_init states use inherited TNG parent-halo weights."
+    _save_figure(Fig04, plot_dir / FIGURE_04_FILENAME)
+else:
+    print("Fig. 04 skipped: episodic accretion metadata is required.")
+    ActiveCentralBHRows = summary_by_z[[
+        "halo_id_z0", "redshift", "central_bh_mass_final_msun", "volume_weight_tng50",
+    ]].copy()
+    ActiveCentralBHRows["ActiveCentralBH"] = (
+        ActiveCentralBHRows["central_bh_mass_final_msun"].gt(0.0)
+        & (check_finite_non_negative(metadata["Eddington"], name="Model Eddington ratio") > 0.0)
     )
-    _save_figure(fig04, plot_dir / FIGURE_04_FILENAME)
 
+# LUMINOSITY, BH-STELLAR GROWTH PATHS, AND SEED-BIRTH ATLAS
+# Reuse the weighted tables and output directory already loaded above.
+def PlotFig05AGNBolometricLF(*, ActiveRows, Metadata, VolumeCMpc3, PlotDir):
+    """Compare the existing activity-selected MPB sample with published LRD LFs."""
+    if not np.isfinite(VolumeCMpc3) or VolumeCMpc3 <= 0.0:
+        raise ValueError("Fig. 05 requires a positive reference volume.")
+    EddingtonRatio = check_finite_non_negative(Metadata["Eddington"], name="Fig. 05 Eddington ratio")
+    Observed = pd.read_csv(DATA_ROOT / "AGN_LF/Akins+2025/COSMOS-Web_LRDs_bol_LF.dat", sep=r"\s+")
+    Required = ["logLbol"] + [
+        f"logphi_z{Low}-{High}_{Suffix}"
+        for Low, High in [(5, 7), (7, 9)] for Suffix in ["med", "l68", "u68"]
+    ]
+    if not set(Required).issubset(Observed.columns):
+        raise ValueError("Fig. 05 observational LF columns are missing.")
+    Samples = {}
+    LogSamples = [pd.to_numeric(Observed["logLbol"], errors="raise").to_numpy(dtype=float)]
+    for Redshift in [6.0, 8.0]:
+        Rows = ActiveRows.loc[np.isclose(ActiveRows["redshift"], Redshift, rtol=0.0, atol=1.0e-6)]
+        if Rows.empty or Rows["halo_id_z0"].duplicated().any():
+            raise ValueError(f"Fig. 05 needs unique saved halo rows at z={Redshift:g}.")
+        Mass = Rows["central_bh_mass_final_msun"].to_numpy(dtype=float)
+        Weight = Rows["volume_weight_tng50"].to_numpy(dtype=float)
+        if np.any(~np.isfinite(Mass)) or np.any(Mass < 0.0) or np.any(~np.isfinite(Weight)) or np.any(Weight <= 0.0):
+            raise ValueError("Fig. 05 has invalid masses or parent weights.")
+        Keep = Rows["ActiveCentralBH"].to_numpy(dtype=bool) & (Mass > 0.0) & (EddingtonRatio > 0.0)
+        LogL = np.log10(1.26e38) + np.log10(EddingtonRatio) + np.log10(Mass[Keep]) if EddingtonRatio > 0.0 else np.array([])
+        Samples[Redshift] = (LogL, Weight[Keep], int(len(Rows)), int(np.count_nonzero(Keep)))
+        LogSamples.append(LogL)
+    AllLogL = np.concatenate(LogSamples)
+    if not np.isfinite(AllLogL).all():
+        raise ValueError("Fig. 05 contains non-finite luminosities.")
+    Lower = np.floor(float(AllLogL.min()) / 0.25) * 0.25
+    Upper = (np.floor(float(AllLogL.max()) / 0.25) + 1.0) * 0.25
+    Edges = np.arange(Lower, Upper + 0.125, 0.25)
+    Centers = 0.5 * (Edges[:-1] + Edges[1:])
+    Fig, Ax = plt.subplots(figsize=(7.2, 5.0), constrained_layout=True)
+    for Index, (Redshift, (Low, High)) in enumerate([(6.0, (5, 7)), (8.0, (7, 9))]):
+        LogL, Weight, Available, Active = Samples[Redshift]
+        Counts = np.histogram(LogL, bins=Edges)[0]
+        Weighted = np.histogram(LogL, bins=Edges, weights=Weight)[0]
+        Phi = Weighted / (VolumeCMpc3 * np.diff(Edges))
+        if int(Counts.sum()) != Active or not np.isclose(np.sum(Phi * np.diff(Edges)), np.sum(Weight) / VolumeCMpc3):
+            raise ValueError("Fig. 05 lost active objects or failed density normalization.")
+        Ax.plot(Centers, np.where(Phi > 0.0, np.log10(np.where(Phi > 0.0, Phi, 1.0)), np.nan),
+                color=PlotRedshiftCmap(PlotRedshiftNorm(Redshift)), marker="o", markersize=3.0, label=f"Active MPBs, z={Redshift:g}")
+        if Active == 0:
+            Ax.text(0.05, 0.05 + 0.05 * Index, f"No active model BHs at z={Redshift:g}", transform=Ax.transAxes, fontsize=8)
+        Columns = ["logLbol"] + [f"logphi_z{Low}-{High}_{Suffix}" for Suffix in ["med", "l68", "u68"]]
+        Data = Observed[Columns].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+        Good = np.isfinite(Data).all(axis=1) & np.all(Data[:, 1:] != -99.0, axis=1)
+        Data = Data[Good]
+        if np.any(Data[:, 2] > Data[:, 1]) or np.any(Data[:, 3] < Data[:, 1]):
+            raise ValueError("Fig. 05 observed 68% intervals are inconsistent.")
+        Ax.errorbar(Data[:, 0], Data[:, 1], yerr=[Data[:, 1] - Data[:, 2], Data[:, 3] - Data[:, 1]],
+                    fmt=["s", "D"][Index], color=PlotRedshiftCmap(PlotRedshiftNorm(Redshift)), markersize=4, capsize=2,
+                    label=rf"Akins LRDs, ${Low}<z<{High}$")
+        print(f"Fig. 05 z={Redshift:g}: saved={Available}, active={Active}, weighted={np.sum(Weight):.12g}, n={np.sum(Weight)/VolumeCMpc3:.12g}.")
+    Ax.set_xlim(Edges[0], Edges[-1])
+    Ax.set_xlabel(r"$\log_{10}(L_{\rm bol}/[{\rm erg\,s^{-1}}])$")
+    Ax.set_ylabel(r"$\log_{10}(\Phi/[{\rm cMpc^{-3}\,dex^{-1}}])$")
+    Ax.legend(frameon=False, fontsize=7)
+    Ax.grid(alpha=0.2)
+    RedshiftBar = Fig.colorbar(mpl.cm.ScalarMappable(norm=PlotRedshiftNorm, cmap=PlotRedshiftCmap), ax=Ax)
+    RedshiftBar.set_label(r"Redshift $z$")
+    RedshiftBar.set_ticks(np.arange(3.0, 10.1, 1.0))
+    _save_figure(Fig, PlotDir / "Fig.05_AGN_bolometric_LF.pdf")
 
-if __name__ == "__main__":
-    main()
+def PlotFig06BHStellarGrowthPaths(*, SummaryByZ, Observations, PlotDir):
+    """Paper-Fig.-8-style paths using the model's existing SMHM stellar estimates."""
+    Zero = SummaryByZ.loc[np.isclose(SummaryByZ["redshift"], 0.0, rtol=0.0, atol=1.0e-6)]
+    if Zero.empty or Zero["halo_id_z0"].duplicated().any():
+        raise ValueError("Fig. 06 requires unique z=0 descendant rows.")
+    HostMass = Zero.set_index("halo_id_z0")["log10_halo_mass_at_redshift"]
+    HostMass = HostMass.loc[np.isfinite(HostMass)]
+    if HostMass.empty:
+        raise ValueError("Fig. 06 has no finite descendant halo masses.")
+    Norm = mpl.colors.Normalize(vmin=float(HostMass.min()), vmax=float(HostMass.max()) + 1.0e-9)
+    Fig, Ax = plt.subplots(figsize=(9.2, 6.2))
+    XShown, YShown = [], []
+    Plotted = 0
+    for HaloId, Track in SummaryByZ.groupby("halo_id_z0", sort=True):
+        if HaloId not in HostMass:
+            continue
+        Track = Track.sort_values("redshift", ascending=False)
+        Stars = Track["mstar_z_smhm_msun"].to_numpy(dtype=float)
+        BH = Track["central_bh_mass_final_msun"].to_numpy(dtype=float)
+        Valid = (Track["halo_mass_available"].to_numpy(dtype=int) == 1) & np.isfinite(Stars) & (Stars > 0.0) & np.isfinite(BH) & (BH > 0.0)
+        if not Valid.any():
+            continue
+        X = np.full(Stars.shape, np.nan)
+        Y = np.full(BH.shape, np.nan)
+        X[Valid], Y[Valid] = np.log10(Stars[Valid]), np.log10(BH[Valid])
+        Ax.plot(X, Y, color=mpl.colormaps["viridis"](Norm(float(HostMass.loc[HaloId]))),
+                linewidth=0.7, alpha=0.45, marker=".", markersize=2)
+        XShown.extend(X[Valid])
+        YShown.extend(Y[Valid])
+        Plotted += 1
+    if not Plotted:
+        raise ValueError("Fig. 06 has no positive BH/stellar-mass track points.")
+    if Observations is not None and len(Observations) > 0:
+        _plot_mbh_mstar_observations(
+            ax=Ax, observations=Observations, norm=PlotRedshiftNorm,
+            cmap=PlotRedshiftCmap, LogMassAxes=True,
+        )
+        XShown.extend(Observations["logMstar"].to_numpy(dtype=float))
+        YShown.extend(Observations["logMBH"].to_numpy(dtype=float))
+    XRange = np.array([min(XShown) - 0.2, max(XShown) + 0.2])
+    for Ratio in BH_TO_STELLAR_MASS_RATIOS:
+        Ax.plot(XRange, XRange + np.log10(Ratio), color="#31a354", linestyle="--",
+                linewidth=1.0, alpha=0.75,
+                label=rf"$M_\bullet/M_\star={Ratio:g}$")
+    Ax.set_xlim(*XRange)
+    Ax.set_ylim(min(YShown) - 0.2, max(YShown) + 0.2)
+    Ax.set_xlabel(r"$\log_{10}(M_\star/M_\odot)$ (model: SMHM)")
+    Ax.set_ylabel(r"$\log_{10}(M_\bullet/M_\odot)$")
+    Fig.colorbar(mpl.cm.ScalarMappable(norm=Norm, cmap="viridis"), ax=Ax,
+                 label=r"$\log_{10}(M_{{\rm h},z=0}/M_\odot)$")
+    if Observations is not None and len(Observations) > 0:
+        RedshiftBar = Fig.colorbar(
+            mpl.cm.ScalarMappable(norm=PlotRedshiftNorm, cmap=PlotRedshiftCmap),
+            ax=Ax, pad=0.02, aspect=35,
+        )
+        RedshiftBar.set_label(r"Observed redshift $z$")
+        RedshiftBar.set_ticks(np.arange(3.0, 10.1, 1.0))
+    Ax.legend(fontsize=6.2, frameon=False, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.14))
+    AddHaloMassAxis(Ax=Ax, LogMassAxes=True)
+    Ax.grid(alpha=0.2)
+    Fig.tight_layout()
+    print(f"Fig. 06 tracks={Plotted}/{len(HostMass)}, full saved-redshift and descendant-mass ranges; stellar masses are SMHM estimates.")
+    _save_figure(Fig, PlotDir / "Fig.06_bh_growth_tracks.pdf")
+
+def PlotFig07SeedBirthAtlas(*, OutDir, FinalGC, SummaryByZ, PlotDir):
+    """Show GC-born seeds in the coordinates of the reference paper's Fig. 7a."""
+    Paths = sorted(Path(OutDir).glob("allcat_s-*.txt"))
+    if len(Paths) != 1:
+        raise ValueError("Fig. 07 requires exactly one formation catalogue.")
+    Formed = _read_headered_whitespace_table(Paths[0])
+    Required = ["hid_z0", "logMh_form", "zform", "M_IMBH_init"]
+    if not set(Required).issubset(Formed) or len(Formed) != len(FinalGC):
+        raise ValueError("Fig. 07 formation/final-GC schema or row-count mismatch.")
+    HaloIds = _integer_values(Formed["hid_z0"], "Fig. 07 formation halo IDs", non_negative=True)
+    LocalIndex = pd.Series(HaloIds).groupby(HaloIds, sort=False).cumcount().to_numpy(dtype=np.int64) + 1
+    if (
+        not np.array_equal(HaloIds, _integer_values(FinalGC["halo_id_z0"], "Fig. 07 final halo IDs", non_negative=True))
+        or not np.array_equal(LocalIndex, _integer_values(FinalGC["gc_index_halo"], "Fig. 07 GC indices", non_negative=True))
+    ):
+        raise ValueError("Fig. 07 formation/final row identities disagree.")
+    Birth = Formed[["logMh_form", "zform", "M_IMBH_init"]].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+    FinalSeed = pd.to_numeric(FinalGC["M_IMBH_init"], errors="raise").to_numpy(dtype=float)
+    if (
+        np.any(~np.isfinite(Birth)) or np.any(Birth[:, 1:] < 0.0)
+        or not np.allclose(Birth[:, 2], FinalSeed, rtol=1.0e-6, atol=1.0e-8)
+    ):
+        raise ValueError("Fig. 07 contains invalid or inconsistent birth data.")
+    Keep = Birth[:, 2] > 0.0
+    if not Keep.any():
+        raise ValueError("Fig. 07 has no positive IMBH seeds.")
+    PresentAgeGyr = float(Redshift2CosmicAge(z=0.0, time_unit="Gyr"))
+    Fig, Ax = plt.subplots(figsize=(7.0, 5.5))
+    # These are actual selected MPB tracks; no external analytic tracks or seed regimes are assumed.
+    Descendants = SummaryByZ.loc[np.isclose(SummaryByZ["redshift"], 0.0)].sort_values("log10_halo_mass_at_redshift")
+    Descendants = Descendants.loc[np.isfinite(Descendants["log10_halo_mass_at_redshift"])]
+    Indices = np.unique(np.linspace(0, max(len(Descendants) - 1, 0), min(12, len(Descendants))).astype(int))
+    for HaloId in Descendants.iloc[Indices]["halo_id_z0"]:
+        Track = SummaryByZ.loc[SummaryByZ["halo_id_z0"].eq(HaloId)].sort_values("redshift")
+        Track = Track.loc[(Track["halo_mass_available"] == 1) & np.isfinite(Track["log10_halo_mass_at_redshift"])]
+        LookbackGyr = [
+            PresentAgeGyr - Redshift2CosmicAge(z=float(Z), time_unit="Gyr")
+            for Z in Track["redshift"]
+        ]
+        Ax.plot(LookbackGyr, Track["log10_halo_mass_at_redshift"],
+                color="black", alpha=0.2, linewidth=0.6, zorder=1)
+    BirthLookbackGyr = [
+        PresentAgeGyr - Redshift2CosmicAge(z=float(Z), time_unit="Gyr")
+        for Z in Birth[Keep, 1]
+    ]
+    Mesh = Ax.scatter(BirthLookbackGyr, Birth[Keep, 0], c=np.log10(Birth[Keep, 2]),
+                      cmap="viridis", s=5.0, alpha=0.65, rasterized=True, zorder=2)
+    Ax.set_xlabel("Lookback time to z=0 [Gyr]")
+    Ax.set_xlim(0.0, PresentAgeGyr)
+    Ax.set_ylabel(r"$\log_{10}(M_{\rm h,birth}/M_\odot)$")
+    Fig.colorbar(Mesh, ax=Ax, label=r"$\log_{10}(M_{\rm IMBH,init}/M_\odot)$")
+    # Forward-only reference ticks avoid inverse-transform probes outside the cosmic-age domain.
+    RedshiftTicks = [0.0, 0.5, 1.0, 2.0, 4.0, 10.0]
+    Top = Ax.twiny()
+    Top.set_xlim(Ax.get_xlim())
+    Top.set_xticks(
+        [PresentAgeGyr - Redshift2CosmicAge(z=Z, time_unit="Gyr") for Z in RedshiftTicks],
+        labels=[f"{Z:g}" for Z in RedshiftTicks],
+    )
+    Top.set_xlabel("Seeding redshift")
+    Ax.grid(alpha=0.2)
+    Fig.tight_layout()
+    print(f"Fig. 07 selected-sample seed births={int(Keep.sum())}; seed masses at GC formation.")
+    _save_figure(Fig, PlotDir / "Fig.07_seed_birth_atlas.pdf")
+
+# The replacement diagnostics use existing per-GC sink times and saved halo summaries.
+PlotFig05AGNBolometricLF(
+    ActiveRows=ActiveCentralBHRows, Metadata=metadata,
+    VolumeCMpc3=float(tng_volume_context["volume_tng50_cmpc3"]), PlotDir=plot_dir,
+)
+PlotFig06BHStellarGrowthPaths(SummaryByZ=summary_by_z, Observations=observations, PlotDir=plot_dir)
+PlotFig07SeedBirthAtlas(OutDir=out_dir, FinalGC=final_gc, SummaryByZ=summary_by_z, PlotDir=plot_dir)
+
+Fig08, Inventory08 = PlotFig08ResolutionBirthHalo(
+    OutDir=out_dir, FinalGC=final_gc, Lookup=tng_volume_context["lookup"],
+)
+for (Suite, Channel), Fractions in Inventory08.items():
+    if Fractions is None:
+        print(f"Fig. 08 {Suite}: {Channel}: zero total, no curve.")
+    else:
+        print(f"Fig. 08 {Suite}: {Channel}: above 100 particles "
+              f"{Fractions[100]:.3f}; above 500 particles {Fractions[500]:.3f}.")
+_save_figure(Fig08, plot_dir / "Fig.08_resolution_birth_halo.pdf")

@@ -13,6 +13,10 @@ The script performs three major steps:
 1. Run src/main.py once for the selected Sérsic index N_S to build a fresh GC formation catalogue.
 2. Evolve that catalogue halo-by-halo with src/evo.py physics.
 3. Write one root-level set of plotting-ready outputs consumed by the maintained plot scripts in plot/.
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py
+Author: Chuizheng Kong
+Date:   2026-10-22
 """
 
 from __future__ import annotations
@@ -823,6 +827,41 @@ def _combine_per_halo_outputs(
                 raise FileNotFoundError(f"Missing per-halo Depos file: {src}")
             for row in _iter_numeric_text_lines(src):
                 f_depos.write(f"{hid:d} {row}\n")
+
+def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]]) -> None:
+    """Export main-branch sink/import events without changing BH evolution."""
+    Columns = [
+        "halo_id_z0", "event_order", "event_type", "gc_index", "branch_id",
+        "source_branch_id", "recipient_branch_id", "t_cosmic_gyr", "redshift",
+        "delta_M_SMBH_init", "delta_M_SMBH_entry", "delta_M_SMBH_current",
+        "M_SMBH_init", "M_SMBH_current",
+    ]
+    Records = []
+    for HaloId in sorted(Histories):
+        for Event in Histories[HaloId]:
+            EventType = str(Event.get("event_type", ""))
+            if EventType not in ("local_sink", "branch_bh_import"):
+                continue
+            Records.append({
+                "halo_id_z0": int(HaloId),
+                "event_order": int(Event.get("event_order", 0)),
+                "event_type": EventType,
+                "gc_index": int(Event.get("gc_index", -1)),
+                "branch_id": int(Event.get("branch_id", -1)),
+                "source_branch_id": int(Event.get("source_branch_id", -1)),
+                "recipient_branch_id": int(Event.get("recipient_branch_id", -1)),
+                "t_cosmic_gyr": float(Event["t_cosmic_gyr"]),
+                "redshift": float(Event["redshift"]),
+                "delta_M_SMBH_init": float(Event.get("delta_M_SMBH_init", 0.0)),
+                "delta_M_SMBH_entry": float(Event.get("delta_M_SMBH_entry", 0.0)),
+                "delta_M_SMBH_current": float(Event.get("delta_M_SMBH_current", Event.get("delta_M_SMBH_entry", 0.0))),
+                "M_SMBH_init": float(Event["M_SMBH_init"]),
+                "M_SMBH_current": float(Event["M_SMBH_current"]),
+            })
+    pd.DataFrame.from_records(Records, columns=Columns).to_csv(
+        OutputDir / "central_events.csv", index=False, float_format="%.17g"
+    )
+
 def _build_halo_summary_table(
     all_rows: np.ndarray,
     status: np.ndarray,
@@ -965,9 +1004,16 @@ def _central_bh_masses_at_redshift(events: Sequence[dict], z_out: float, eddingt
     ]
     if not eligible:
         return 0.0, 0.0
-    latest = max(eligible, key=lambda item: float(item.get("t_cosmic_gyr", 0.0)))
+    latest = max(reversed(eligible), key=lambda item: float(item.get("t_cosmic_gyr", 0.0)))
     latest_time = _checked_non_negative_time(float(latest.get("t_cosmic_gyr", target_time)), "Central-event cosmic time")
+    # On tied times, sample the last cumulative state, after every mass import.
     dt_gyr = _checked_non_negative_time(target_time - latest_time, "Central BH growth timestep")
+    if latest.get("EddingtonMode", "continuous") == "episodic":
+        # Trigger-only records identify activity without a coincident BH import.
+        dt_gyr = _checked_non_negative_time(
+            max(min(target_time, float(latest.get("AccretionEndGyr", latest_time))) - latest_time, 0.0),
+            "Active central BH growth timestep",
+        )
     m_smbh_init = check_finite_non_negative(float(latest.get("M_SMBH_init", 0.0)), name="Initial central BH mass")
     m_smbh_final = float(grow_eddington_mass_msun(
         check_finite_non_negative(float(latest.get("M_SMBH_current", 0.0)), name="Current central BH mass"),
@@ -1296,7 +1342,7 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
     return events
 
 
-def _write_branch_tree(path: Path, tree_rows: np.ndarray, branch_id: int) -> None:
+def _write_branch_tree(path: Path, tree_rows: np.ndarray, branch_id: int, *, ExactValues: bool = False) -> None:
     """Write a branch-only fixed-tree table in the nine-column tree format."""
 
     branch = int(branch_id)
@@ -1311,14 +1357,15 @@ def _write_branch_tree(path: Path, tree_rows: np.ndarray, branch_id: int) -> Non
     _check_array(np.asarray(branch_rows[:, 0], dtype=float), f"branch {branch} halo log mass")
     _check_array(np.asarray(branch_rows[:, 5], dtype=float), f"branch {branch} redshift", non_negative=True)
     _check_array(np.asarray(branch_rows[:, 6:9], dtype=float), f"branch {branch} spin components")
+    TreeFloatFormat = ".17g" if ExactValues else ".12g"
     with Path(path).open("w", encoding="utf-8") as handle:
         handle.write("logMh | fpID | subhaloID | main leaf ID | descID |  z\n")
         for row in branch_rows:
             handle.write(
-                f"{float(row[0]):.12g} "
+                f"{float(row[0]):{TreeFloatFormat}} "
                 f"{_coerce_tree_id(row[1])} {_coerce_tree_id(row[2])} "
                 f"{_coerce_tree_id(row[3])} {_coerce_tree_id(row[4])} "
-                f"{float(row[5]):.12g} {float(row[6]):.12g} {float(row[7]):.12g} {float(row[8]):.12g}\n"
+                f"{float(row[5]):{TreeFloatFormat}} {float(row[6]):{TreeFloatFormat}} {float(row[7]):{TreeFloatFormat}} {float(row[8]):{TreeFloatFormat}}\n"
             )
 
 
@@ -1951,12 +1998,15 @@ def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], m
                 required.add(int(event.recipient_branch_id))
 
 
-def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 0.0) -> List[dict]:
+def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 0.0, *, EddingtonMode: str = "continuous") -> List[dict]:
+    if EddingtonMode not in ("continuous", "episodic"):
+        raise ValueError("EddingtonMode must be continuous or episodic.")
     running_nsc = 0.0
     running_smbh_init = 0.0
     running_smbh_entry = 0.0
     running_smbh_current = 0.0
     t_current = 0.0
+    AccretionEndGyr = 0.0
     out: List[dict] = []
     ordered = sorted(
         events,
@@ -1971,6 +2021,8 @@ def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 
         if t_event < t_current - TIME_ROUNDOFF_TOL_GYR:
             raise ValueError(f"Central events are not time-ordered: {t_event} < {t_current}")
         dt_gyr = _checked_non_negative_time(t_event - t_current, "Central-event timestep")
+        if EddingtonMode == "episodic":
+            dt_gyr = max(min(t_event, AccretionEndGyr) - t_current, 0.0)
         running_smbh_current = float(grow_eddington_mass_msun(running_smbh_current, dt_Gyr=dt_gyr, f_Eddington=eddington_ratio))
         t_current = t_event
         delta_nsc = check_finite_non_negative(float(event.get("delta_M_NSC", 0.0)), name="central NSC mass increment")
@@ -1989,6 +2041,13 @@ def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 
         new_event["M_SMBH_init"] = float(running_smbh_init)
         new_event["M_SMBH_entry"] = float(running_smbh_entry)
         new_event["M_SMBH_current"] = float(running_smbh_current)
+        if EddingtonMode == "episodic":
+            AccretionEndGyr = max(
+                AccretionEndGyr,
+                check_finite_non_negative(float(event.get("AccretionEndGyr", 0.0)), name="Episode end [Gyr]"),
+            )
+            new_event["EddingtonMode"] = EddingtonMode
+            new_event["AccretionEndGyr"] = AccretionEndGyr
         out.append(new_event)
     return out
 
@@ -2008,6 +2067,9 @@ def _evolve_one_segmented_branch_task(
     ts_m: float,
     ts_r: float,
     eddington_ratio: float,
+    EddingtonMode: str,
+    DurationMyr: float,
+    P3: float,
     out_redshifts: Sequence[float],
 ) -> SegmentedBranchResult:
     """Evolve one branch after all of its child branch results are available."""
@@ -2036,21 +2098,36 @@ def _evolve_one_segmented_branch_task(
         float(z): 0.0 for z in ([0.0] + [float(v) for v in out_redshifts])
     }
     live_states: List[dict] = initial_states_arr
-    central_deltas: List[dict] = []
+    AccretionEpisodes = BuildAccretionEpisodes(
+        TreeRows=tree_rows_arr, BranchId=branch, P3=P3, DurationMyr=DurationMyr,
+        FinalTimeGyr=float(Redshift2CosmicAge(z=float(branch_final_redshift), time_unit="Gyr")),
+    ) if EddingtonMode == "episodic" else ()
+    # Smooth growth and mergers use the same GC threshold, independent of GC draws.
+    central_deltas: List[dict] = [
+        {
+            "gc_index": 0, "status": 0, "t_cosmic_gyr": EpisodeStart,
+            "redshift": float(CosmicAge2Redshift(t=EpisodeStart, time_unit="Gyr")),
+            "event_type": "accretion_start", "event_order": 0,
+            "AccretionEndGyr": EpisodeEnd,
+        }
+        for EpisodeStart, EpisodeEnd in AccretionEpisodes
+    ]
     event_order = 0
 
     for event, child_result in child_results_sorted:
         event_order += int(child_result.event_count)
+        # Episodic child branches finish at import; their grown mass is transferred once.
+        if EddingtonMode == "episodic" and abs(float(event.t_merge_gyr) - float(child_result.t_smbh_current_gyr)) > TIME_ROUNDOFF_TOL_GYR:
+            raise ValueError("Child BH state must be evaluated at its branch import time.")
         child_smbh_current = float(grow_eddington_mass_msun(
             check_finite_non_negative(
-                float(child_result.M_SMBH_current),
-                name="child-branch current BH mass",
+                float(child_result.M_SMBH_current), name="child-branch current BH mass",
             ),
             dt_Gyr=_checked_non_negative_time(
                 float(event.t_merge_gyr) - float(child_result.t_smbh_current_gyr),
                 "child-branch central BH growth timestep",
             ),
-            f_Eddington=eddington_ratio,
+            f_Eddington=eddington_ratio if EddingtonMode == "continuous" else 0.0,
         ))
         check_finite_non_negative(float(child_result.M_NSC), name="child-branch NSC mass")
         if child_smbh_current > 0.0:
@@ -2155,7 +2232,7 @@ def _evolve_one_segmented_branch_task(
             ns_tag,
             branch_id=branch,
         )
-        _write_branch_tree(tree_segment, tree_rows_arr, branch)
+        _write_branch_tree(tree_segment, tree_rows_arr, branch, ExactValues=EddingtonMode == "episodic")
         depos_segment = _tmp_product_path(
             tmp_work_dir_p,
             "depos_branch",
@@ -2180,6 +2257,9 @@ def _evolve_one_segmented_branch_task(
             sersic_n=float(ns),
             final_redshift=float(final_redshift),
             eddington_ratio=float(eddington_ratio),
+            EddingtonMode=EddingtonMode,
+            DurationMyr=DurationMyr,
+            P3=P3,
             inventory_redshifts=[0.0] + [float(z) for z in out_redshifts],
         )
         gcfin_arr = _check_gcfin_array(gcfin_arr, f"halo {hz0_i} branch {branch}")
@@ -2266,6 +2346,7 @@ def _evolve_one_segmented_branch_task(
     cumulative = _cumulative_central_events(
         central_deltas,
         eddington_ratio=eddington_ratio,
+        EddingtonMode=EddingtonMode,
     )
     t_branch_final = float(Redshift2CosmicAge(final_redshift, time_unit="Gyr"))
     if cumulative:
@@ -2278,9 +2359,11 @@ def _evolve_one_segmented_branch_task(
                 float(cumulative[-1]["M_SMBH_current"]),
                 name="branch current BH mass",
             ),
-            dt_Gyr=_checked_non_negative_time(
-                t_branch_final - last_time,
-                "branch central BH growth timestep",
+            dt_Gyr=(
+                _checked_non_negative_time(t_branch_final - last_time, "branch central BH growth timestep")
+                if EddingtonMode == "continuous" else max(
+                    min(t_branch_final, float(cumulative[-1]["AccretionEndGyr"])) - last_time, 0.0,
+                )
             ),
             f_Eddington=eddington_ratio,
         ))
@@ -2323,6 +2406,9 @@ def _evolve_one_segmented_halo_task(
     ts_m: float,
     ts_r: float,
     eddington_ratio: float,
+    EddingtonMode: str,
+    DurationMyr: float,
+    P3: float,
     satellite_jobs: int,
     out_redshifts: Sequence[float],
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
@@ -2392,6 +2478,9 @@ def _evolve_one_segmented_halo_task(
             "ts_m": float(ts_m),
             "ts_r": float(ts_r),
             "eddington_ratio": float(eddington_ratio),
+            "EddingtonMode": str(EddingtonMode),
+            "DurationMyr": float(DurationMyr),
+            "P3": float(P3),
             "out_redshifts": [float(z) for z in out_redshifts],
         }
 
@@ -2573,6 +2662,8 @@ def _run_single_ns_pipeline(
     ts_m: float,
     ts_r: float,
     eddington_ratio: float,
+    EddingtonMode: str,
+    DurationMyr: float,
     out_redshifts: Sequence[float],
     main_jobs: int,
     satellite_jobs: int) -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -2650,6 +2741,9 @@ def _run_single_ns_pipeline(
                 ts_m=ts_m,
                 ts_r=ts_r,
                 eddington_ratio=eddington_ratio,
+                EddingtonMode=EddingtonMode,
+                DurationMyr=DurationMyr,
+                P3=p3,
                 satellite_jobs=satellite_jobs,
                 out_redshifts=out_redshifts,
             )
@@ -2678,6 +2772,9 @@ def _run_single_ns_pipeline(
                     ts_m=ts_m,
                     ts_r=ts_r,
                     eddington_ratio=eddington_ratio,
+                    EddingtonMode=EddingtonMode,
+                    DurationMyr=DurationMyr,
+                    P3=p3,
                     satellite_jobs=satellite_jobs,
                     out_redshifts=out_redshifts,
                 )
@@ -2753,6 +2850,7 @@ def _run_single_ns_pipeline(
         eddington_ratio=eddington_ratio,
     )
     halo_summary_by_z_df.to_csv(output_dir / "haloSummaryByZ.csv", index=False, float_format="%.17g")
+    WriteCentralEvents(OutputDir=output_dir, Histories=central_history_by_halo)
     return float(ns), _exact_int_column(allcat[:, 0], "allcat halo IDs", non_negative=True), summary_df, halo_summary_df, halo_summary_by_z_df
 
 
@@ -2787,7 +2885,16 @@ def main() -> None:
         "--Eddington",
         type=float,
         default=0.0,
-        help="dimensionless Eddington ratio for uncapped central BH growth; GC-hosted and non-central wandering IMBHs do not accrete; 0 disables central growth",
+        help="dimensionless Eddington ratio for the selected continuous or episodic central BH mode; 0 disables accretion",
+    )
+
+    parser.add_argument(
+        "--Eddington-mode", dest="EddingtonMode", choices=("continuous", "episodic"), default="continuous",
+        help="central BH accretion mode; continuous preserves the existing behavior; episodic uses triggered windows set by --accretion-duration-myr",
+    )
+    parser.add_argument(
+        "--accretion-duration-myr", dest="DurationMyr", type=float, default=AccretionDurationMyr,
+        help="positive accretion episode duration [Myr]; used only in episodic mode",
     )
 
     # Formation-model parameters passed directly to main_spatial.py.
@@ -2880,6 +2987,7 @@ def main() -> None:
         fit = validate_imbh_fit(args.fit)
         main_jobs = _validate_worker_count(args.main_jobs, "main_jobs")
         satellite_jobs = _validate_worker_count(args.satellite_jobs, "satellite_jobs")
+        DurationMyr = check_finite_positive(args.DurationMyr, name="Accretion episode duration [Myr]")
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -2945,6 +3053,8 @@ def main() -> None:
             ts_m=args.ts_m,
             ts_r=args.ts_r,
             eddington_ratio=eddington_ratio,
+            EddingtonMode=args.EddingtonMode,
+            DurationMyr=DurationMyr,
             out_redshifts=out_redshifts,
             main_jobs=main_jobs,
             satellite_jobs=satellite_jobs)
@@ -2985,6 +3095,24 @@ def main() -> None:
             "ts_m": float(args.ts_m),
             "ts_r": float(args.ts_r),
             "Eddington": float(eddington_ratio),
+            "accretion_mode": str(args.EddingtonMode),
+            "accretion_duration_myr": float(DurationMyr),
+            "accretion_trigger": (
+                "exact GC formation growth criterion > p3 [Gyr^-1], including smooth growth"
+                if args.EddingtonMode == "episodic" else None
+            ),
+            "accretion_overlap": (
+                f"extend to {DurationMyr:g} Myr after the latest qualifying growth event at one input Eddington ratio"
+                if args.EddingtonMode == "episodic" else None
+            ),
+            "accretion_missing_first_progenitor": (
+                "skip the trigger exactly as GC formation does"
+                if args.EddingtonMode == "episodic" else None
+            ),
+            "accretion_import": (
+                "transfer child mass; use recipient episodes after import"
+                if args.EddingtonMode == "episodic" else "existing continuous central growth"
+            ),
             "Eddington_accretion_scope": (
                 "central BH state only; IMBHs inside GCs and non-central wandering IMBHs do not accrete"
             ),

@@ -55,7 +55,9 @@ The ten PDF products are `Fig.02_mgc_mhalo_ratio.pdf`, `Fig.03_surface_number_de
 
 #### `plot/plot_Kong&Li2026a.py`
 
-This script writes the four seed and central-BH diagnostics from one finished model output directory. It reads `finalGCs.dat`, `haloSummaryByZ.csv`, and `run_metadata.json`, plus the cached `Mbh-Mstar`, BHMF, and Chen+2026 reference tables. It does not read `depos.dat`, UV calibration data, Juodzbalis+2026 data, or assembly-tree products. Its local figures are Fig. 01 `Mbh-Mstar`, Fig. 02 `BHseed_hist`, Fig. 03 `BHMFs`, and Fig. 04 `BHSMF`, written to `<out_dir>/_plots_Kong&Li2026a`.
+This script writes the seven-file suite-a sequence from one finished model output directory: Fig. 01 `Mbh-Mstar`, Fig. 02 `BHseed_hist`, Fig. 03 `BHMFs`, episodic Fig. 04 `AccretingBH_density`, Fig. 05 `seed_to_delivery`, Fig. 06 `bh_growth_tracks`, and Fig. 07 `mpb_bh_occupation`. It reuses the existing readers, parent-halo volume weights, CLI, and `<out_dir>/_plots_Kong&Li2026a` directory. Continuous runs skip only Fig. 04. The removed BHSMF and figure-density CSV are no longer produced.
+
+The appended analyses require `central_events.csv` from the current model runner, alongside `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, and `run_metadata.json`; rerun older model outputs to export the event history. Fig. 04 also reads the raw fixed trees specified by `tree_dir` and reconstructs the saved episodic fueling windows. The observational caches remain `Mbh-Mstar`, BHMF, and Chen+2026 Fig. 6; no separate plotting script, luminosity-function cache, or visibility-fraction interface is added.
 
 #### `plot/plot_Kong&Li2026b.py`
 
@@ -83,7 +85,7 @@ Future fixed-tree, formation, lookup, summary, and plot-output identifiers are p
 - `src/run.py`: end-to-end runner for one formation/evolution pass and optional paper-style plotting.
 - `plot/plot_Choksi+2018.py`: Choksi+2018 figure reproduction and comparison script.
 - `plot/plot_Gao+2024.py`: modern flat-output reproduction of the maintained Gao+2024 figure subset.
-- `plot/plot_Kong&Li2026a.py`: seed-history, MBH--stellar-mass, BHMF, and central-BH mass-function figures.
+- `plot/plot_Kong&Li2026a.py`: seed-history, MBH--stellar-mass, BHMF, central-BH mass-function, and episodic accreting-central-BH density figures.
 - `plot/plot_Kong&Li2026b.py`: QSO1 rotation, BH-mass, UV-aperture, halo-distribution, and assembly figures.
 - `plot/load_output.py`: shared model-output path discovery, table readers, validation, and derived plotting tables.
 - `plot/load_obs.py`: shared observational cache readers with no automatic downloads or cache rebuilding.
@@ -98,14 +100,24 @@ Use a separate output directory for each `--fit` choice; the three example runs 
 
 ```bash
 /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py --help
+
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
   --tree-dir /lingshan/disk3/subonan/TNG50+100-1-Dark_Full/fixed_trees \
-  --clear-output 2 --output /lingshan/disk3/subonan/_outputs/TNG50_Eddington0_IMBH1_Min1e5_p2-7.0_p3-0.5_Rantala+2026 \
-  --Eddington 0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
-  --run-all 0 --n-halos 128 --log-mh-min 10.0 --log-mh-max 13.0 \
+  --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_Rantala+2026 \
+  --accretion-duration-myr 10.0 --Eddington-mode episodic --Eddington 2.0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
+  --run-all 0 --n-halos 256 --log-mh-min 10.0 --log-mh-max 13.0 \
   --out_z '1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0'\
   --main_jobs 32 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a --plot_KongLi2026b \
-  > ~/TNG50_Eddington0_IMBH1_Min1e5_p2-7.0_p3-0.5_Rantala+2026.log 2>&1 &
+  > ~/TNG50_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_Rantala+2026.log 2>&1 &
+
+nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
+  --tree-dir /lingshan/disk3/subonan/TNG50+100-1-Dark_Full/fixed_trees \
+  --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50_e5_Eddington3_Min1e5_p2-7.0_p3-0.5_Rantala+2026 \
+  --accretion-duration-myr 5.0 --Eddington-mode episodic --Eddington 3.0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
+  --run-all 0 --n-halos 256 --log-mh-min 10.0 --log-mh-max 13.0 \
+  --out_z '1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0'\
+  --main_jobs 32 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a --plot_KongLi2026b \
+  > ~/TNG50_e5_Eddington3_Min1e5_p2-7.0_p3-0.5_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
   --tree-dir /lingshan/disk3/subonan/TNG50+100-1-Dark_Full/fixed_trees \
@@ -148,18 +160,20 @@ Prefer running from the repository root because the project path contains spaces
 - `z=0` is always included automatically in the redshift-resolved central NSC/BH outputs.
 - `--plot_Choksi+2018` writes Choksi-style figures under `<output>/_plots_Choksi+2018/`.
 - `--plot_Gao+2024` writes the ten modern Gao+2024 figures under `<output>/_plots_Gao+2024/`.
-- `--plot_KongLi2026a` writes the four seed and central-BH figures under `<output>/_plots_Kong&Li2026a/`.
+- `--plot_KongLi2026a` writes suite-a Fig. 01-07 under `<output>/_plots_Kong&Li2026a/`, with `Fig.04_AccretingBH_density.pdf` only for episodic runs; the appended diagnostics require the current model's `central_events.csv` export. No figure-density CSV is written.
 - `--plot_KongLi2026b` writes the five QSO1, halo-distribution, and assembly figures plus the candidate-score CSV under `<output>/_plots_Kong&Li2026b/`.
 - The two Kong&Li2026 flags are independent; supplying both runs suite a and then suite b. If an explicitly requested plotter fails, the simulation keeps its data products and emits a warning.
 - Temporary work directories are created under the system temp area and removed automatically at the end of the run.
-- The output directory is flat: it contains one `allcat_s-0_p2-..._p3-....txt`, `finalGCs.dat`, `depos.dat`, `haloSummary.csv`, `haloSummaryByZ.csv`, `python_evo_summary.csv`, and `run_metadata.json`. No `ns*/` directories are created.
+- The output directory is flat: it contains one `allcat_s-0_p2-..._p3-....txt`, `finalGCs.dat`, `depos.dat`, `haloSummary.csv`, `haloSummaryByZ.csv`, `central_events.csv`, `python_evo_summary.csv`, and `run_metadata.json`. No `ns*/` directories are created.
 - `--clear-output 0` refuses to run in a non-empty output directory; modes `1` and `2` retain their confirmation and clearing behaviour.
 
 ```bash
 python3 /home/subonan/GitHub/plot/plot_Choksi+2018.py --out_dir /lingshan/disk3/subonan/_outputs/TNG50+100_Eddington0.3_ll_Mc7
 python3 /home/subonan/GitHub/plot/plot_Gao+2024.py --out_dir /lingshan/disk3/subonan/_outputs/TNG50_Eddington0_IMBH1_Min1e5_p2-7.0_p3-0.5_Rantala+2026
 python3 -u 'plot/plot_Kong&Li2026a.py' --out_dir /lingshan/disk3/subonan/_outputs/TNG50+100_Eddington0.3_Mc7 2>&1 | tee /tmp/plot_KongLi2026a.log
-/home/software/miniconda3/envs/Cha0s/bin/python -u '/home/czkong/GC-BH_Model/plot/plot_Kong&Li2026b.py' --out_dir /lingshan/disk3/subonan/_outputs/TNG50_Eddington0_IMBH1_Min1e5_p2-7.0_p3-0.5_Rantala+2026 2>&1 | tee /tmp/plot_KongLi2026b.log
+/home/software/miniconda3/envs/Cha0s/bin/python -u '/home/czkong/GC-BH_Model/plot/plot_Kong&Li2026a.py' --out_dir /lingsh
+an/disk3/czkong/GC-BH_Model/TNG50_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_Rantala+2026
+/home/software/miniconda3/envs/Cha0s/bin/python -u '/home/czkong/GC-BH_Model/plot/plot_Kong&Li2026b.py' --out_dir /lingshan/disk3/czkong/GC-BH_Model/TNG50_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_Rantala+2026
 ```
 
 New style:
@@ -211,6 +225,8 @@ The evolution solver now always uses the evolving-host background implementation
 - `--out_z`: comma-separated extra redshifts for halo-level central NSC/BH summaries. The simulation itself still runs to `z=0`, `z=0` is always included automatically, and halo selection remains tied to the descendant `z=0` host.
 - `--IMBH`: finite, non-negative, dimensionless coefficient for the IMBH seed mass, default `1.0`. The coefficient is applied once in `src/main.py` to the formation-time estimator result: `1` preserves the estimate, `0` sets every formation seed to zero while retaining GC formation and its GC radius and surface density, and values above `1` amplify the seed. It does not change the GC radius or surface density and is not applied again during evolution or aggregation.
 - `--Eddington`: dimensionless Eddington ratio for uncapped growth of the stored central BH state only; IMBHs inside GCs and non-central wandering IMBHs remain non-accreting.
+- `--Eddington-mode`: `continuous` (default) or `episodic`. Episodic windows open when halo growth exceeds `p3`, including qualifying smooth growth without a GC draw.
+- `--accretion-duration-myr`: finite, positive accretion episode duration in Myr; default `50`. Available in both `src/run.py` and standalone `src/evo.py`. Used only in episodic mode; continuous growth is unchanged. Each qualifying event resets the window to this duration; overlapping windows merge without adding Eddington ratios, and windows stop at the branch final time. Use `--Eddington 0` to disable accretion. The selected duration is saved as `accretion_duration_myr` in `run_metadata.json`.
 - Branch-import GC treatment is unconditional: every formed GC receives its local Sérsic placement, every branch uses dynamic evolution, live child GCs are released at `0.5 Rvir`, and child central BH states plus all three deposited stellar channels in every complete bin whose inner edge is below $6\,\mathrm{pc}$ are imported at branch merger into the descendant's central $0$--$1\,\mathrm{pc}$ bin, including the crossing bin.
 - `--N_S`: one positive, dimensionless Sérsic index for the run; default `2.0`. Compare different values with separate output directories.
 - `--main_jobs`: positive integer number of concurrent descendant-halo evolution workers; default `1`.
@@ -281,20 +297,25 @@ python3 'plot/plot_Kong&Li2026a.py' \
   [--mass-bin-width-dex 0.5]
 ```
 
-Suite a reproduces the four seed and central-BH diagnostics in this local order:
+Suite a retains Fig. 01-03, renames episodic density to Fig. 04, and appends Fig. 05-07 in the same script and plot directory:
 
 | Local figure | Output | Former combined-suite figure | Contents |
 | --- | --- | ---: | --- |
 | Fig. 01 | `Fig.01_Mbh-Mstar.pdf` | 01 | $M_\bullet$--stellar-mass comparison |
 | Fig. 02 | `Fig.02_BHseed_hist.pdf` | 03 | IMBH seed-formation history |
 | Fig. 03 | `Fig.03_BHMFs.pdf` | 06 | BH mass functions |
-| Fig. 04 | `Fig.04_BHSMF.pdf` | 08 | central BH mass function |
+| Fig. 04 | `Fig.04_AccretingBH_density.pdf` | — | accreting MPB central-BH sample density; episodic runs only |
+| Fig. 05 | `Fig.05_seed_to_delivery.pdf` | — | seed-formation, first-sink, and satellite-import rates; completed first-sink delays |
+| Fig. 06 | `Fig.06_bh_growth_tracks.pdf` | — | up to four central-BH growth tracks selected at z=6; delivered-seed mass accounting |
+| Fig. 07 | `Fig.07_mpb_bh_occupation.pdf` | — | volume-weighted conditional occupation of selected main progenitors |
 
-- `--out_dir`: required finished model output directory containing `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, and `run_metadata.json`.
+- `--out_dir`: required finished model output directory containing `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, `run_metadata.json`, and the new `central_events.csv` export. Older runs must be regenerated; sampled summaries alone cannot recover the event history.
 - `--plot-dir`: optional output directory; default `<out_dir>/_plots_Kong&Li2026a`.
 - `--mass-bin-width-dex`: optional positive log10 stellar-mass bin width used by local Fig. 01; default `0.5` dex.
 
-The script also reads the cached `data/Mbh-Mstar.csv`, `data/BHMFs/BHMFs.csv`, and Chen+2026 Fig. 5a/6 reference tables. It does not read `depos.dat`, UV calibration data, Juodzbalis+2026 data, or raw fixed-tree histories.
+The script also reads `data/Mbh-Mstar.csv`, `data/BHMFs/BHMFs.csv`, and the Chen+2026 Fig. 6 seed-history reference table. Episodic Fig. 04 requires the raw fixed trees under the saved `tree_dir` and the run metadata's duration, growth trigger, and Eddington ratio. It counts positive-mass MPB central BHs within the union of half-open fueling windows, preserving actual zero densities, TNG volume weights, and the selected-sample contribution interpretation. Continuous runs skip Fig. 04; no figure-density CSV is saved.
+
+Fig. 05 uses positive initial IMBH seeds and verified `-1/-2` sink statuses to separate formation, first nuclear delivery, and subsequent satellite-nucleus imports. Rates use cosmic-time bin widths in years over z=4-20; completed first-sink delays may extend to the end of the model at z=0. Seeds not delivered by z=0 are censored and excluded from the completed-delay distribution. Fig. 06 samples tracks over z=4-12 and displays `1-M_SMBH_init/M_SMBH_final` as an accounting diagnostic that includes growth before satellite import, not a unique decomposition of local gas accretion. Fig. 07 uses saved redshifts z=4-10 and thresholds `>0`, `>=1e3`, `>=1e5`, and `>=1e7` solar masses; eligible zero-BH rows remain in denominators and empty bins are masked. These are selected-main-progenitor occupations, not universal cosmic fractions. The script does not read `depos.dat`, UV calibration data, or Juodzbalis+2026 data.
 
 ### `plot/plot_Kong&Li2026b.py`
 
@@ -459,6 +480,18 @@ Columns:
 `logMh_z_msun` is the MPB halo mass at `z_out`, interpolated in linear halo mass versus cosmic time using the same monotonic MPB block convention as `src/evo.py`. During GC evolution, the scalar halo-spin magnitude is interpolated with the same cosmic-time convention. `halo_mass_available` is `0` and `logMh_z_msun` is `NaN` when the requested redshift lies outside the available MPB history for that halo.
 `haloSummaryByZ` samples `M_NSC` from the closest deposited-profile time block, preferring the earlier cosmic time on ties; the three deposit diagnostics record that sampled block. Non-central IMBH inventories are not redshift-resolved in this table; use `M_IMBH_final_tot` in `haloSummary` for the `z = 0` total BH inventory.
 
+#### `central_events.csv`
+
+The current runner exports the existing central-BH history for each selected main-descendant nucleus. The exact fourteen columns are:
+
+```csv
+halo_id_z0,event_order,event_type,gc_index,branch_id,source_branch_id,recipient_branch_id,t_cosmic_gyr,redshift,delta_M_SMBH_init,delta_M_SMBH_entry,delta_M_SMBH_current,M_SMBH_init,M_SMBH_current
+```
+
+`event_type` is `local_sink` or `branch_bh_import`; rows retain their existing event order within each exact parent-halo ID. Times are cosmic ages in Gyr and masses/increments are in solar masses. The two cumulative mass columns are post-event states. Branch-provenance fields use `-1` when absent, and `gc_index` is the supplied local evolution index rather than a globally stable seed identifier. An imported nucleus may contain multiple seeds; this table does not recover their individual histories.
+
+Accretion-start records are not exported. To reconstruct growth between recorded events, use the existing accretion mode and raw-tree fueling windows specified by the run metadata. Exporting the table changes neither the evolution nor existing mass definitions. Older sampled summaries cannot reconstruct it; rerun the model before using appended suite-a figures.
+
 #### `run_metadata.json`
 
 Machine-readable record of the main run configuration used to build the output directory.
@@ -497,7 +530,7 @@ When the maintained plot scripts are run, they write:
 
 - `_plots_Choksi+2018/Fig.XX_*.pdf`: Choksi+2018 suite from `plot/plot_Choksi+2018.py`.
 - `_plots_Gao+2024/Fig.02_*.pdf`, `Fig.03_*.pdf`, `Fig.06_*.pdf`, `Fig.07_*.pdf`, `Fig.08_*.pdf`, `Fig.10_*.pdf`, `Fig.11_*.pdf`, `Fig.16_*.pdf`, `Fig.17_*.pdf`, and `Fig.18_*.pdf`: maintained Gao+2024 subset from `plot/plot_Gao+2024.py`.
-- `_plots_Kong&Li2026a/Fig.XX_*.pdf`: four seed and central-BH diagnostics from `plot/plot_Kong&Li2026a.py`.
+- `_plots_Kong&Li2026a/Fig.XX_*.pdf`: the seven named suite-a PDFs listed above, including episodic `Fig.04_AccretingBH_density.pdf` and appended delivery, growth-track, and selected-MPB occupation figures. Continuous runs produce the other six PDFs. No companion figure-density CSV is written.
 - `_plots_Kong&Li2026b/Fig.XX_*.pdf`: five QSO1, UV, halo-distribution, and assembly diagnostics from `plot/plot_Kong&Li2026b.py`, plus `Fig.01_Fig.05_candidate_scores.csv`.
 
 ## Install McLuster

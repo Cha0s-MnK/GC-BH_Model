@@ -4,6 +4,10 @@
 
 This variant keeps the legacy event-driven scheduler and RK4 orbital decay.
 The background density is evaluated analytically inside the RK4 substeps.
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/evo.py
+Author: Chuizheng Kong
+Date:   2026-10-16
 """
 
 from __future__ import annotations
@@ -113,10 +117,10 @@ def _numeric_rows(path: Path) -> np.ndarray:
         out[row_number, :] = row
     return out
 
-def read_haloevo_mpb(path: Path) -> np.ndarray:
-    """Read the monotonic MPB-like block from one halo-evolution table."""
+def read_haloevo_mpb(path: Path, *, KeepTreeIds: bool = False) -> np.ndarray:
+    """Read the background block, or exact full tree rows for internal triggers."""
 
-    rows: List[List[float]] = []
+    rows: List[List[object]] = []
     last_val: Optional[float] = None
     with path.open("r") as f:
         for line in f:
@@ -130,30 +134,31 @@ def read_haloevo_mpb(path: Path) -> np.ndarray:
                 if len(parts) < 9:
                     raise ValueError(f"expected at least 9 columns, got {len(parts)}")
                 cur_check = float(parts[0])
+                TreeIds = []
                 for index, name in enumerate((
                     "first progenitor ID",
                     "subhalo ID",
                     "branch ID",
                     "descendant ID",
                 ), start=1):
-                    parse_fixed_tree_id(
+                    TreeIds.append(parse_fixed_tree_id(
                         parts[index],
                         name=f"{path} {name}",
                         allow_minus_one=name in {"first progenitor ID", "descendant ID"},
-                    )
+                    ))
                 physical = [float(value) for value in parts[5:9]]
             except ValueError as exc:
                 raise ValueError(f"Malformed halo-evolution row in {path}: {s}; {exc}") from exc
             # Fixed tree files place extra side branches after the MPB block.
             # The MPB itself is monotonic in retained halo mass, so the first
             # drop marks the hand-off to non-MPB rows.
-            if last_val is not None and cur_check < last_val:
+            if not KeepTreeIds and last_val is not None and cur_check < last_val:
                 break
-            rows.append([cur_check, *physical])
+            rows.append([cur_check, *TreeIds, *physical] if KeepTreeIds else [cur_check, *physical])
             last_val = cur_check
     if not rows:
-        return np.zeros((0, 5), dtype=float)
-    return np.asarray(rows, dtype=float)
+        return np.zeros((0, 9 if KeepTreeIds else 5), dtype=object if KeepTreeIds else float)
+    return np.asarray(rows, dtype=object if KeepTreeIds else float)
 
 def rho_bkgd(r_kpc: float, SersicReff_kpc: float, Mv_1e9Msun: float, t_Gyr: float, tun: Tunables) -> float:
     check_finite_positive(r_kpc, name="Radius in kpc r_kpc")
@@ -344,6 +349,9 @@ def evolve_single_halo(
     final_redshift: float = 0.0,
     trace_path: Optional[Path] = None,
     eddington_ratio: float = 0.0,
+    EddingtonMode: str = "continuous",
+    DurationMyr: float = AccretionDurationMyr,
+    P3: float = 0.5,
     inventory_redshifts: Optional[Sequence[float]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
     """Evolve one halo's GC system from formation to z=0.
@@ -364,6 +372,11 @@ def evolve_single_halo(
     if final_redshift < 0.0:
         raise ValueError("final_redshift must be non-negative")
     eddington_ratio = check_finite_non_negative(eddington_ratio, name="Eddington ratio f_Eddington")
+    DurationMyr = check_finite_positive(DurationMyr, name="Accretion episode duration [Myr]")
+    if EddingtonMode not in ("continuous", "episodic"):
+        raise ValueError("EddingtonMode must be continuous or episodic.")
+    AccretionEpisodes = () # derived per halo; never loaded from an episode file
+
 
     gc_init = _numeric_rows(gcini_path)
     n_gc = gc_init.shape[0]
@@ -490,6 +503,13 @@ def evolve_single_halo(
     halo = read_haloevo_mpb(haloevo_path)
     if halo.shape[0] == 0:
         raise ValueError(f"No usable halo rows found in {haloevo_path}")
+    if EddingtonMode == "episodic":
+        AccretionTree = read_haloevo_mpb(haloevo_path, KeepTreeIds=True)
+        AccretionEpisodes = BuildAccretionEpisodes(
+            TreeRows=AccretionTree,
+            BranchId=fixed_tree_mpb_branch_id(AccretionTree[:, 0], AccretionTree[:, 3]),
+            P3=P3, FinalTimeGyr=t_end, DurationMyr=DurationMyr,
+        )
     mhalo = 10.0 ** (halo[:, 0] - 9.0)
     redshift_halo = halo[:, 1].astype(float)
     bg_time = np.array([Redshift2CosmicAge(z=z, time_unit="Gyr") for z in redshift_halo], dtype=float)
@@ -582,6 +602,11 @@ def evolve_single_halo(
         nonlocal M_BH_msun, t_smbh_current_gyr
         t_target = min(max(float(t_target_gyr), 0.0), t_end)
         dt_gyr = max(t_target - float(t_smbh_current_gyr), 0.0)
+        if EddingtonMode == "episodic":
+            dt_gyr = ActiveAccretionTime(
+                StartGyr=float(t_smbh_current_gyr), EndGyr=max(t_target, float(t_smbh_current_gyr)),
+                AccretionEpisodes=AccretionEpisodes,
+            )
         M_BH_msun = float(grow_eddington_mass_msun(M_BH=M_BH_msun, dt_Gyr=dt_gyr, f_Eddington=eddington_ratio))
         t_smbh_current_gyr = float(t_target)
 
@@ -1123,7 +1148,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--ns", type=float, default=2.2, help="Sersic index N_s used in the background stellar profile")
     p.add_argument("--final-redshift", type=float, default=0.0, help="stop the evolution at this redshift instead of z=0")
     p.add_argument("--trace", type=Path, default=None, help="optional orbit-trace output path")
-    p.add_argument("--Eddington", type=float, default=0.0, help="dimensionless Eddington ratio for uncapped central BH growth; GC-hosted and non-central wandering IMBHs do not accrete")
+    p.add_argument("--Eddington", type=float, default=0.0, help="dimensionless Eddington ratio for the selected continuous or episodic central BH mode")
+    p.add_argument("--Eddington-mode", dest="EddingtonMode", choices=("continuous", "episodic"), default="continuous", help="central BH accretion mode; default: continuous")
+    p.add_argument("--accretion-duration-myr", dest="DurationMyr", type=check_finite_positive, default=AccretionDurationMyr, help="positive accretion episode duration [Myr]; used only in episodic mode; default: 50")
+    p.add_argument("--p3", type=float, default=0.5, help="GC formation growth threshold [Gyr^-1]; also triggers episodic central accretion")
     return p
 
 
@@ -1141,6 +1169,9 @@ def main() -> None:
         final_redshift=args.final_redshift,
         trace_path=args.trace,
         eddington_ratio=args.Eddington,
+        EddingtonMode=args.EddingtonMode,
+        DurationMyr=args.DurationMyr,
+        P3=args.p3,
     )
 
 

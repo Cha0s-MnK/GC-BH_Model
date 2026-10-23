@@ -1,3 +1,12 @@
+#!/usr/bin/env python3
+"""
+Shared GC and BH model configuration and physical helpers.
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/config.py
+Author: Chuizheng Kong
+Date:   2026-10-16
+"""
+
 # ===================== #
 # CONFIGURE ENVIRONMENT #
 # ===================== #
@@ -63,6 +72,7 @@ t_Lambda_Gyr  = 2.0 / (3.0 * H0 * math.sqrt(Omega_Lambda0)) * Mpc / 1.0e3 / Gyr
 MIN_RAD_PC = 1.0 # inner aperture/bin edge
 NSC_RAD_PC = 6.0 # public stellar NSC aperture
 Eddington_varepsilon = 0.1 # Eddington radiative efficiency
+AccretionDurationMyr = 50.0 # default episodic fueling duration [Myr]
 Eddington_time_Gyr = Eddington_varepsilon * sigma_T * c / (4.0 * PI * G * m_p * (1.0 - Eddington_varepsilon)) / Gyr # Eddington time [Gyr]
 M_BH_warning = 1.0e12 # BH mass threshold for warnings about excessive Eddington growth [Msun]
 STD_DPI = 512
@@ -171,6 +181,63 @@ def grow_eddington_mass_msun(M_BH: float, dt_Gyr: float, f_Eddington: float):
         warnings.warn(f"BH mass M_BH after Eddington accretion exceeds {M_BH_warning:.0e} Msun.", RuntimeWarning)
 
     return M_BH
+
+def ActiveAccretionTime(*, StartGyr, EndGyr, AccretionEpisodes):
+    """Return the union of active episode time inside a cosmic-time interval."""
+    StartGyr = check_finite_non_negative(StartGyr, name="Accretion interval start [Gyr]")
+    EndGyr = check_finite_non_negative(EndGyr, name="Accretion interval end [Gyr]")
+    if EndGyr < StartGyr:
+        raise ValueError("Accretion interval end precedes its start.")
+    Windows = []
+    for EpisodeStart, EpisodeEnd in AccretionEpisodes:
+        EpisodeStart = check_finite_non_negative(EpisodeStart, name="Episode start [Gyr]")
+        EpisodeEnd = check_finite_non_negative(EpisodeEnd, name="Episode end [Gyr]")
+        if EpisodeEnd < EpisodeStart:
+            raise ValueError("Episode end precedes its start.")
+        Windows.append((EpisodeStart, EpisodeEnd))
+    CursorGyr = StartGyr
+    ActiveGyr = 0.0
+    for EpisodeStart, EpisodeEnd in sorted(Windows):
+        LeftGyr = max(CursorGyr, EpisodeStart)
+        RightGyr = min(EndGyr, EpisodeEnd)
+        if RightGyr > LeftGyr:
+            ActiveGyr += RightGyr - LeftGyr
+            CursorGyr = RightGyr
+    return ActiveGyr
+
+def BuildAccretionEpisodes(*, TreeRows, BranchId, P3, FinalTimeGyr, DurationMyr=AccretionDurationMyr):
+    """Apply the GC formation criterion to every retained halo-growth event."""
+    DurationMyr = check_finite_positive(DurationMyr, name="Accretion episode duration [Myr]")
+    P3 = check_finite(P3, name="GC growth threshold p3 [Gyr^-1]")
+    FinalTimeGyr = check_finite_non_negative(FinalTimeGyr, name="Branch final time [Gyr]")
+    # Preserve integer IDs; first-match lookup follows src/main.py.
+    RowsById = {}
+    for Row in TreeRows:
+        RowsById.setdefault(int(Row[2]), Row)
+    Episodes = []
+    for Row in TreeRows:
+        if int(Row[3]) != int(BranchId):
+            continue
+        FirstProgenitor = RowsById.get(int(Row[1]))
+        if FirstProgenitor is None:
+            continue  # Formation also skips missing first progenitors.
+        EventTimeGyr = float(Redshift2CosmicAge(z=float(Row[5]), time_unit="Gyr"))
+        if EventTimeGyr > FinalTimeGyr:
+            continue
+        DeltaTimeGyr = EventTimeGyr - float(Redshift2CosmicAge(z=float(FirstProgenitor[5]), time_unit="Gyr"))
+        if DeltaTimeGyr <= 0.0:
+            raise ValueError("Episode trigger requires a positive progenitor time interval.")
+        GrowthRate = (10.0 ** float(Row[0]) / 10.0 ** float(FirstProgenitor[0]) - 1.0) / DeltaTimeGyr
+        if GrowthRate > P3:
+            Episodes.append((EventTimeGyr, min(EventTimeGyr + DurationMyr / 1.0e3, FinalTimeGyr)))
+    MergedEpisodes = []
+    for EpisodeStart, EpisodeEnd in sorted(set(Episodes)):
+        if MergedEpisodes and (EpisodeStart <= MergedEpisodes[-1][1] or math.isclose(EpisodeStart, MergedEpisodes[-1][1], rel_tol=0.0, abs_tol=1.0e-12)):
+            # Every eligible growth event resets the selected episode clock; ratios do not add.
+            MergedEpisodes[-1] = (MergedEpisodes[-1][0], max(MergedEpisodes[-1][1], EpisodeEnd))
+        else:
+            MergedEpisodes.append((EpisodeStart, EpisodeEnd))
+    return MergedEpisodes
 
 # linear interpolation on a uniformly spaced grid
 
