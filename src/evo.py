@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-
-"""Gao+2024 GC evolution.
+"""
+Gao+2024 GC evolution.
 
 This variant keeps the legacy event-driven scheduler and RK4 orbital decay.
 The background density is evaluated analytically inside the RK4 substeps.
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/evo.py
 Author: Chuizheng Kong
-Date:   2026-10-16
+Date:   2026-10-23
 """
 
 from __future__ import annotations
@@ -354,7 +354,7 @@ def evolve_single_halo(
     P3: float = 0.5,
     inventory_redshifts: Optional[Sequence[float]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
-    """Evolve one halo's GC system from formation to z=0.
+    """Evolve one halo's GC system from formation to final_redshift.
 
     The state is stored in legacy units for direct compatibility with the
     historical tables:
@@ -369,8 +369,7 @@ def evolve_single_halo(
         raise ValueError("haloevo_path is required")
     if sersic_n <= 0.0:
         raise ValueError("sersic_n must be positive")
-    if final_redshift < 0.0:
-        raise ValueError("final_redshift must be non-negative")
+    final_redshift = check_finite_non_negative(final_redshift, name="Final redshift")
     eddington_ratio = check_finite_non_negative(eddington_ratio, name="Eddington ratio f_Eddington")
     DurationMyr = check_finite_positive(DurationMyr, name="Accretion episode duration [Myr]")
     if EddingtonMode not in ("continuous", "episodic"):
@@ -491,8 +490,9 @@ def evolve_single_halo(
             t_target = float(Redshift2CosmicAge(z_float, time_unit="Gyr"))
             if t_target <= t_end + 1.0e-10:
                 inventory_targets.append((z_float, min(t_target, t_end)))
-    if not any(abs(z - 0.0) < 1.0e-12 for z, _ in inventory_targets):
-        inventory_targets.append((0.0, t_end))
+    # Label the endpoint with its actual redshift, including satellite segment endpoints.
+    if not any(abs(z - final_redshift) < 1.0e-12 for z, _ in inventory_targets):
+        inventory_targets.append((float(final_redshift), t_end))
     inventory_by_z: Dict[float, float] = {}
     pending_inventory_targets = sorted(inventory_targets, key=lambda item: item[1])
     min_segment_start_gyr = float(np.min(t_gc))
@@ -1146,7 +1146,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("gcfin", type=Path, help="final-GC output file")
     p.add_argument("haloevo", type=Path, help="halo evolution table")
     p.add_argument("--ns", type=float, default=2.2, help="Sersic index N_s used in the background stellar profile")
-    p.add_argument("--final-redshift", type=float, default=0.0, help="stop the evolution at this redshift instead of z=0")
+    p.add_argument("--final-redshift", "--final_z", dest="final_redshift", type=float, default=0.0, help="stop the evolution at this redshift instead of z=0")
     p.add_argument("--trace", type=Path, default=None, help="optional orbit-trace output path")
     p.add_argument("--Eddington", type=float, default=0.0, help="dimensionless Eddington ratio for the selected continuous or episodic central BH mode")
     p.add_argument("--Eddington-mode", dest="EddingtonMode", choices=("continuous", "episodic"), default="continuous", help="central BH accretion mode; default: continuous")

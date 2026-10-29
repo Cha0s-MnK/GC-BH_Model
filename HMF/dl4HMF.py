@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Download the minimal z=0 TNG group data required for the HMF plot."""
+"""
+Download minimal z=0 TNG50/100/300-Dark M200c data for the HMF plot.
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/HMF/dl4HMF.py
+Author: Chuizheng Kong
+Date:   2026-10-27
+"""
 
 from __future__ import annotations
 
@@ -8,6 +14,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -24,7 +31,7 @@ from urllib3.util.retry import Retry
 
 API_BASE_URL = "https://www.tng-project.org/api/"
 TNG_API_ENV = "TNG_API_KEY"
-DEFAULT_DATA_DIR = Path("/lingshan/disk3/subonan/TNG50+100-1-Dark_HMF")
+DEFAULT_DATA_DIR = Path("/home/czkong/HMF")
 TNG_H = 0.6774
 SNAPSHOT = 99
 REDSHIFT_TOLERANCE = 1.0e-5
@@ -56,33 +63,39 @@ SIMULATIONS = (
         box_side_cmpc_h=75.0,
         dm_particle_mass_msun=8.8565106e6,
     ),
+    SimulationSpec(
+        name="TNG300-1-Dark",
+        box_side_cmpc_h=205.0,
+        dm_particle_mass_msun=6.97839366117641e7,
+    ),
 )
 
 
 class ProductError(RuntimeError):
     """Raised when an API product or derived HMF file is not trustworthy."""
 
-
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Download z=0 TNG50/TNG100 Group_M_Crit200 and GroupLen fields, "
+            "Download z=0 TNG50/TNG100/TNG300 Group_M_Crit200 and GroupLen fields, "
             "apply GroupLen >= 500, and write plot-compatible HDF5 files."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
+        "--data-dir",
         "--data_dir",
+        dest="data_dir",
         default=str(DEFAULT_DATA_DIR),
         help=(
-            "Absolute directory for field caches, filtered catalogues, and the "
-            "manifest."
+            "Absolute directory for compact mass catalogues and the manifest; "
+            "downloaded fields are temporary."
         ),
     )
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Refresh all field caches and replace derived aggregate files.",
+        help="Redownload temporary fields and replace the compact mass catalogues.",
     )
     args = parser.parse_args()
     data_dir = Path(args.data_dir).expanduser()
@@ -90,7 +103,6 @@ def parse_arguments() -> argparse.Namespace:
         parser.error("--data_dir must be an absolute path.")
     args.data_dir = data_dir.resolve()
     return args
-
 
 def require_api_key() -> str:
     api_key = os.environ.get(TNG_API_ENV)
@@ -100,14 +112,12 @@ def require_api_key() -> str:
         )
     return api_key
 
-
-def normalise_url(url: str) -> str:
+def normalise_url(*, url: str) -> str:
     return (
         str(url)
         .replace("http://www.tng-project.org/", "https://www.tng-project.org/")
         .replace("http://tng-project.org/", "https://tng-project.org/")
     )
-
 
 def build_session() -> requests.Session:
     api_key = require_api_key()
@@ -129,9 +139,8 @@ def build_session() -> requests.Session:
     session.trust_env = False
     return session
 
-
-def request_json(session: requests.Session, url: str) -> Any:
-    url = normalise_url(url)
+def request_json(*, session: requests.Session, url: str) -> Any:
+    url = normalise_url(url=url)
     last_error: Exception | None = None
     for attempt in range(1, API_RETRIES + 1):
         try:
@@ -145,9 +154,7 @@ def request_json(session: requests.Session, url: str) -> Any:
     assert last_error is not None
     raise RuntimeError(f"TNG API request failed after {API_RETRIES} attempts: {url}") from last_error
 
-
-def simulation_paths(data_dir: Path, spec: SimulationSpec) -> dict[str, Path]:
-    cache_dir = data_dir / "field_cache" / spec.name
+def simulation_paths(*, data_dir: Path, spec: SimulationSpec) -> dict[str, Path]:
     output = (
         data_dir
         / spec.name
@@ -156,22 +163,16 @@ def simulation_paths(data_dir: Path, spec: SimulationSpec) -> dict[str, Path]:
         / f"fof_subhalo_tab_{SNAPSHOT:03d}.0.hdf5"
     )
     return {
-        "cache_dir": cache_dir,
-        "mass_cache": cache_dir / f"groupcat_{SNAPSHOT:03d}_{MASS_FIELD}.hdf5",
-        "group_len_cache": cache_dir / f"groupcat_{SNAPSHOT:03d}_{GROUP_LEN_FIELD}.hdf5",
         "output": output,
     }
 
-
-def ensure_directories(data_dir: Path) -> None:
-    (data_dir / "field_cache").mkdir(parents=True, exist_ok=True)
+def ensure_directories(*, data_dir: Path) -> None:
     for spec in SIMULATIONS:
-        paths = simulation_paths(data_dir, spec)
-        paths["cache_dir"].mkdir(parents=True, exist_ok=True)
+        paths = simulation_paths(data_dir=data_dir, spec=spec)
         paths["output"].parent.mkdir(parents=True, exist_ok=True)
 
-
 def resolve_snapshot(
+    *,
     session: requests.Session,
     spec: SimulationSpec,
     simulations_by_name: dict[str, dict[str, Any]],
@@ -186,7 +187,7 @@ def resolve_snapshot(
         if not simulation_url:
             raise ProductError(f"{spec.name} has no snapshots URL in the API response.")
         snapshots_url = f"{str(simulation_url).rstrip('/')}/snapshots/"
-    snapshots_payload = request_json(session, str(snapshots_url))
+    snapshots_payload = request_json(session=session, url=str(snapshots_url))
     snapshots = snapshots_payload.get("snapshots") if isinstance(snapshots_payload, dict) else snapshots_payload
     if not isinstance(snapshots, list):
         raise ProductError(f"{spec.name} returned a malformed snapshot list.")
@@ -203,7 +204,7 @@ def resolve_snapshot(
     if snapshot_item is None or not snapshot_item.get("url"):
         raise ProductError(f"{spec.name} does not expose snapshot {SNAPSHOT}.")
 
-    detail = request_json(session, str(snapshot_item["url"]))
+    detail = request_json(session=session, url=str(snapshot_item["url"]))
     if not isinstance(detail, dict):
         raise ProductError(f"{spec.name} snapshot {SNAPSHOT} detail is not an object.")
     try:
@@ -220,23 +221,20 @@ def resolve_snapshot(
     return {
         "number": number,
         "redshift": redshift,
-        "url": normalise_url(str(detail.get("url", snapshot_item["url"]))),
+        "url": normalise_url(url=str(detail.get("url", snapshot_item["url"]))),
     }
 
-
-def field_api_url(spec: SimulationSpec, field: str) -> str:
+def field_api_url(*, spec: SimulationSpec, field: str) -> str:
     encoded_name = quote(spec.name, safe="-")
     return normalise_url(
-        f"{API_BASE_URL}{encoded_name}/files/groupcat-{SNAPSHOT}/?Group={field}"
+        url=f"{API_BASE_URL}{encoded_name}/files/groupcat-{SNAPSHOT}/?Group={field}"
     )
 
-
-def remove_path(path: Path) -> None:
+def remove_path(*, path: Path) -> None:
     if path.exists():
         path.unlink()
 
-
-def download_binary(url: str, outpath: Path) -> None:
+def download_binary(*, url: str, outpath: Path) -> None:
     outpath.parent.mkdir(parents=True, exist_ok=True)
     temporary = outpath.with_suffix(outpath.suffix + ".part")
     api_key = require_api_key()
@@ -247,15 +245,14 @@ def download_binary(url: str, outpath: Path) -> None:
     try:
         with os.fdopen(config_fd, "w", encoding="utf-8") as config_handle:
             config_handle.write(f"header = api-key: {api_key}\n")
-        os.chmod(config_path, 0o600)
     except Exception:
         os.close(config_fd)
-        remove_path(config_path)
+        remove_path(path=config_path)
         raise
     last_error: Exception | None = None
     try:
         for attempt in range(1, DOWNLOAD_RETRIES + 1):
-            remove_path(temporary)
+            remove_path(path=temporary)
             environment = os.environ.copy()
             for key in (
                 "http_proxy",
@@ -274,7 +271,7 @@ def download_binary(url: str, outpath: Path) -> None:
                 f"--timeout={WGET_TIMEOUT_SECONDS}",
                 "-O",
                 str(temporary),
-                normalise_url(url),
+                normalise_url(url=url),
             ]
             try:
                 subprocess.run(
@@ -288,7 +285,7 @@ def download_binary(url: str, outpath: Path) -> None:
                 return
             except Exception as error:  # pragma: no cover - network retry path
                 last_error = error
-                remove_path(temporary)
+                remove_path(path=temporary)
                 if attempt < DOWNLOAD_RETRIES:
                     time.sleep(min(10.0, float(attempt)))
         assert last_error is not None
@@ -296,18 +293,16 @@ def download_binary(url: str, outpath: Path) -> None:
             f"wget failed after {DOWNLOAD_RETRIES} attempts for {url}"
         ) from last_error
     except BaseException:
-        remove_path(temporary)
+        remove_path(path=temporary)
         raise
     finally:
-        remove_path(config_path)
+        remove_path(path=config_path)
 
-
-def dataset_is_numeric(dataset: h5py.Dataset, *, integer_only: bool = False) -> bool:
+def dataset_is_numeric(*, dataset: h5py.Dataset, integer_only: bool = False) -> bool:
     allowed = {"i", "u"} if integer_only else {"i", "u", "f"}
     return dataset.dtype.kind in allowed
 
-
-def validate_downloaded_field(path: Path, field: str) -> int:
+def validate_downloaded_field(*, path: Path, field: str) -> int:
     try:
         with h5py.File(path, "r") as handle:
             if "Group" not in handle or field not in handle["Group"]:
@@ -315,7 +310,7 @@ def validate_downloaded_field(path: Path, field: str) -> int:
             dataset = handle["Group"][field]
             if dataset.ndim != 1:
                 raise ProductError(f"{path}: Group/{field} must be one-dimensional.")
-            if not dataset_is_numeric(dataset):
+            if not dataset_is_numeric(dataset=dataset):
                 raise ProductError(f"{path}: Group/{field} has an invalid dtype.")
             if dataset.shape[0] == 0:
                 raise ProductError(f"{path}: Group/{field} is empty.")
@@ -323,16 +318,14 @@ def validate_downloaded_field(path: Path, field: str) -> int:
     except OSError as error:
         raise ProductError(f"Cannot read downloaded HDF5 file {path}.") from error
 
-
-def set_cache_metadata(path: Path, spec: SimulationSpec, field: str) -> None:
+def set_cache_metadata(*, path: Path, spec: SimulationSpec, field: str) -> None:
     with h5py.File(path, "r+") as handle:
         handle.attrs["dl4HMF_schema_version"] = SCHEMA_VERSION
         handle.attrs["dl4HMF_simulation"] = spec.name
         handle.attrs["dl4HMF_snapshot"] = SNAPSHOT
         handle.attrs["dl4HMF_field"] = field
 
-
-def read_string_attribute(attributes: h5py.AttributeManager, key: str) -> str:
+def read_string_attribute(*, attributes: h5py.AttributeManager, key: str) -> str:
     if key not in attributes:
         raise ProductError(f"Missing HDF5 provenance attribute {key!r}.")
     value = attributes[key]
@@ -340,49 +333,47 @@ def read_string_attribute(attributes: h5py.AttributeManager, key: str) -> str:
         return value.decode("utf-8")
     return str(value)
 
-
-def validate_cache(path: Path, spec: SimulationSpec, field: str) -> int:
+def validate_cache(*, path: Path, spec: SimulationSpec, field: str) -> int:
     try:
         with h5py.File(path, "r") as handle:
             if int(handle.attrs.get("dl4HMF_schema_version", -1)) != SCHEMA_VERSION:
                 raise ProductError(f"{path} is not a dl4HMF cache with the expected schema.")
-            if read_string_attribute(handle.attrs, "dl4HMF_simulation") != spec.name:
+            if read_string_attribute(attributes=handle.attrs, key="dl4HMF_simulation") != spec.name:
                 raise ProductError(f"{path} belongs to a different simulation.")
             if int(handle.attrs.get("dl4HMF_snapshot", -1)) != SNAPSHOT:
                 raise ProductError(f"{path} belongs to a different snapshot.")
-            if read_string_attribute(handle.attrs, "dl4HMF_field") != field:
+            if read_string_attribute(attributes=handle.attrs, key="dl4HMF_field") != field:
                 raise ProductError(f"{path} contains a different field.")
     except OSError as error:
         raise ProductError(f"Cannot read cached HDF5 file {path}.") from error
-    return validate_downloaded_field(path, field)
-
+    return validate_downloaded_field(path=path, field=field)
 
 def ensure_field_cache(
+    *,
     spec: SimulationSpec,
     field: str,
     path: Path,
-    *,
     overwrite: bool,
 ) -> tuple[Path, int, str]:
-    url = field_api_url(spec, field)
+    url = field_api_url(spec=spec, field=field)
     if path.exists() and not overwrite:
-        length = validate_cache(path, spec, field)
+        length = validate_cache(path=path, spec=spec, field=field)
         return path, length, url
 
     temporary = path.with_suffix(path.suffix + ".part")
-    download_binary(url, path)
+    download_binary(url=url, outpath=path)
     try:
-        length = validate_downloaded_field(temporary, field)
-        set_cache_metadata(temporary, spec, field)
-        length = validate_cache(temporary, spec, field)
+        length = validate_downloaded_field(path=temporary, field=field)
+        set_cache_metadata(path=temporary, spec=spec, field=field)
+        length = validate_cache(path=temporary, spec=spec, field=field)
         temporary.replace(path)
     except Exception:
-        remove_path(temporary)
+        remove_path(path=temporary)
         raise
     return path, length, url
 
-
 def load_mass_and_group_length(
+    *,
     mass_path: Path,
     group_len_path: Path,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -390,9 +381,9 @@ def load_mass_and_group_length(
         with h5py.File(mass_path, "r") as mass_file, h5py.File(group_len_path, "r") as length_file:
             mass_dataset = mass_file["Group"][MASS_FIELD]
             length_dataset = length_file["Group"][GROUP_LEN_FIELD]
-            if not dataset_is_numeric(mass_dataset):
+            if not dataset_is_numeric(dataset=mass_dataset):
                 raise ProductError(f"{mass_path}: invalid {MASS_FIELD} dtype.")
-            if not dataset_is_numeric(length_dataset):
+            if not dataset_is_numeric(dataset=length_dataset):
                 raise ProductError(f"{group_len_path}: invalid {GROUP_LEN_FIELD} dtype.")
             if mass_dataset.ndim != 1 or length_dataset.ndim != 1:
                 raise ProductError("Mass and GroupLen datasets must both be one-dimensional.")
@@ -426,8 +417,8 @@ def load_mass_and_group_length(
         raise ProductError("The cached group catalogue is empty.")
     return masses, lengths
 
-
 def select_resolved_masses(
+    *,
     masses_native: np.ndarray,
     group_lengths: np.ndarray,
 ) -> tuple[np.ndarray, dict[str, int]]:
@@ -449,8 +440,8 @@ def select_resolved_masses(
         )
     return selected_masses, counts
 
-
 def set_final_metadata(
+    *,
     header: h5py.Group,
     spec: SimulationSpec,
     redshift: float,
@@ -468,8 +459,8 @@ def set_final_metadata(
     header.attrs["dl4HMF_input_group_count"] = counts["input_group_count"]
     header.attrs["dl4HMF_selected_group_count"] = counts["selected_group_count"]
 
-
 def validate_final_file(
+    *,
     path: Path,
     spec: SimulationSpec,
     redshift: float,
@@ -486,7 +477,7 @@ def validate_final_file(
             if GROUP_LEN_FIELD in group:
                 raise ProductError(f"{path} is not minimal: it contains Group/{GROUP_LEN_FIELD}.")
             dataset = group[MASS_FIELD]
-            if dataset.ndim != 1 or not dataset_is_numeric(dataset):
+            if dataset.ndim != 1 or not dataset_is_numeric(dataset=dataset):
                 raise ProductError(f"{path}: final mass dataset has an invalid shape or dtype.")
             if int(dataset.shape[0]) != expected_counts["selected_group_count"]:
                 raise ProductError(
@@ -530,8 +521,8 @@ def validate_final_file(
         raise ProductError(f"{path}: final file contains no finite positive masses.")
     return {"final_group_count": int(masses_msun.size), "selected_finite_positive_mass_count": finite_positive_count}
 
-
 def write_final_file(
+    *,
     path: Path,
     spec: SimulationSpec,
     redshift: float,
@@ -539,34 +530,32 @@ def write_final_file(
     counts: dict[str, int],
 ) -> None:
     temporary = path.with_suffix(path.suffix + ".part")
-    remove_path(temporary)
+    remove_path(path=temporary)
     try:
         with h5py.File(temporary, "w") as handle:
             group = handle.create_group("Group")
             group.create_dataset(MASS_FIELD, data=selected_masses, dtype=np.float64)
             header = handle.create_group("Header")
-            set_final_metadata(header, spec, redshift, counts)
+            set_final_metadata(header=header, spec=spec, redshift=redshift, counts=counts)
         validate_final_file(path=temporary, spec=spec, redshift=redshift, expected_counts=counts)
         temporary.replace(path)
     except Exception:
-        remove_path(temporary)
+        remove_path(path=temporary)
         raise
 
-
-def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+def write_json_atomic(*, path: Path, payload: dict[str, Any]) -> None:
     temporary = path.with_suffix(path.suffix + ".part")
-    remove_path(temporary)
+    remove_path(path=temporary)
     try:
         with temporary.open("w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
             handle.write("\n")
         temporary.replace(path)
     except Exception:
-        remove_path(temporary)
+        remove_path(path=temporary)
         raise
 
-
-def box_metadata(spec: SimulationSpec) -> dict[str, float]:
+def box_metadata(*, spec: SimulationSpec) -> dict[str, float]:
     side_cmpc = spec.box_side_cmpc_h / TNG_H
     return {
         "side_cmpc_h": spec.box_side_cmpc_h,
@@ -574,173 +563,165 @@ def box_metadata(spec: SimulationSpec) -> dict[str, float]:
         "volume_cmpc3": side_cmpc**3,
     }
 
-
-def shell_command_text(command: list[str]) -> str:
+def shell_command_text(*, command: list[str]) -> str:
     return (" " + chr(92) + "\n  ").join(shlex.quote(item) for item in command)
 
 
-def main() -> None:
-    args = parse_arguments()
-    data_dir: Path = args.data_dir
-    ensure_directories(data_dir)
+args = parse_arguments()
+data_dir: Path = args.data_dir
+ensure_directories(data_dir=data_dir)
 
-    session = build_session()
-    try:
-        simulations_payload = request_json(session, API_BASE_URL)
-        if not isinstance(simulations_payload, dict) or not isinstance(
-            simulations_payload.get("simulations"), list
-        ):
-            raise ProductError("The TNG API root did not contain a simulations list.")
-        simulations_by_name = {
-            str(item["name"]): item
-            for item in simulations_payload["simulations"]
-            if isinstance(item, dict) and "name" in item
-        }
-        snapshots = {
-            spec.name: resolve_snapshot(session, spec, simulations_by_name)
-            for spec in SIMULATIONS
-        }
-        redshifts = [snapshots[spec.name]["redshift"] for spec in SIMULATIONS]
-        if not np.allclose(redshifts, redshifts[0], rtol=0.0, atol=REDSHIFT_TOLERANCE):
-            raise ProductError("TNG50 and TNG100 snapshot-99 redshifts differ.")
-        redshift = float(redshifts[0])
-
-        records: list[dict[str, Any]] = []
-        for spec in SIMULATIONS:
-            paths = simulation_paths(data_dir, spec)
-            mass_path, mass_length, mass_url = ensure_field_cache(
-                spec,
-                MASS_FIELD,
-                paths["mass_cache"],
-                overwrite=args.overwrite,
-            )
-            group_len_path, group_len_length, group_len_url = ensure_field_cache(
-                spec,
-                GROUP_LEN_FIELD,
-                paths["group_len_cache"],
-                overwrite=args.overwrite,
-            )
-            if mass_length != group_len_length:
-                raise ProductError(
-                    f"{spec.name}: cached field lengths differ: "
-                    f"{mass_length} versus {group_len_length}."
-                )
-            masses_native, group_lengths = load_mass_and_group_length(
-                mass_path, group_len_path
-            )
-            selected_masses, counts = select_resolved_masses(masses_native, group_lengths)
-            output_path = paths["output"]
-            if output_path.exists() and not args.overwrite:
-                final_counts = validate_final_file(
-                    output_path, spec, redshift, counts
-                )
-            else:
-                write_final_file(
-                    output_path,
-                    spec,
-                    redshift,
-                    selected_masses,
-                    counts,
-                )
-                final_counts = validate_final_file(
-                    output_path, spec, redshift, counts
-                )
-            records.append(
-                {
-                    "simulation": spec.name,
-                    "snapshot": SNAPSHOT,
-                    "redshift": redshift,
-                    "h": TNG_H,
-                    "box": box_metadata(spec),
-                    "dm_particle_mass_msun": spec.dm_particle_mass_msun,
-                    "fields": {
-                        MASS_FIELD: {
-                            "path": str(mass_path.resolve()),
-                            "api_url": mass_url,
-                            "unit": "1e10 M_sun / h",
-                            "count": mass_length,
-                        },
-                        GROUP_LEN_FIELD: {
-                            "path": str(group_len_path.resolve()),
-                            "api_url": group_len_url,
-                            "unit": "count",
-                            "count": group_len_length,
-                        },
-                    },
-                    "selection": {
-                        "field": GROUP_LEN_FIELD,
-                        "operator": ">=",
-                        "threshold": MIN_GROUP_LEN,
-                        "scope": "z=0 FoF group catalogue",
-                        "meaning": "dark-matter particle count in the FoF group",
-                    },
-                    "counts": {**counts, **final_counts},
-                    "output": {
-                        "path": str(output_path.resolve()),
-                        "plot_glob": str(output_path.parent / "fof_subhalo_tab_099.*.hdf5"),
-                        "datasets": [f"Group/{MASS_FIELD}"],
-                        "header_attributes": ["Redshift"],
-                    },
-                }
-            )
-            print(
-                f"{spec.name}: {counts['input_group_count']} input groups, "
-                f"{counts['selected_group_count']} with {GROUP_LEN_FIELD} >= "
-                f"{MIN_GROUP_LEN}, {counts['rejected_group_count']} rejected; "
-                f"final file {output_path}"
-            )
-    finally:
-        session.close()
-
-    data_dir = data_dir.resolve()
-    plot_output = data_dir / "tng50_tng100_hmf_z0"
-    plot_command = [
-        "python",
-        "/home/subonan/GitHub/HMF/plot_TNG_HMF.py",
-        "--tng50",
-        str(data_dir / "TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
-        "--tng100",
-        str(data_dir / "TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
-        "--min-particles",
-        str(MIN_GROUP_LEN),
-        "--output",
-        str(plot_output),
-    ]
-    manifest = {
-        "schema_version": SCHEMA_VERSION,
-        "product": "z=0 TNG HMF filtered by GroupLen >= 500",
-        "snapshot": SNAPSHOT,
-        "redshift": records[0]["redshift"],
-        "h": TNG_H,
-        "mass_field": MASS_FIELD,
-        "mass_field_unit": "1e10 M_sun / h",
-        "mass_conversion_to_msun": "Group_M_Crit200 * 1e10 / h",
-        "group_len_field": GROUP_LEN_FIELD,
-        "group_len_unit": "count",
-        "selection": {
-            "field": GROUP_LEN_FIELD,
-            "operator": ">=",
-            "threshold": MIN_GROUP_LEN,
-            "applies_to": [spec.name for spec in SIMULATIONS],
-            "scope": "z=0 FoF group catalogue",
-            "meaning": "dark-matter particle count in the FoF group",
-        },
-        "full_box_volumes": {
-            spec.name: box_metadata(spec) for spec in SIMULATIONS
-        },
-        "simulations": records,
-        "final_files_contain": [f"Group/{MASS_FIELD}", "Header.attrs[Redshift]"],
-        "final_files_do_not_contain": [f"Group/{GROUP_LEN_FIELD}"],
-        "plot_command": plot_command,
-        "plot_command_shell": shell_command_text(plot_command),
-        "plot_output": str(plot_output.resolve()),
+session = build_session()
+try:
+    simulations_payload = request_json(session=session, url=API_BASE_URL)
+    if not isinstance(simulations_payload, dict) or not isinstance(
+        simulations_payload.get("simulations"), list
+    ):
+        raise ProductError("The TNG API root did not contain a simulations list.")
+    simulations_by_name = {
+        str(item["name"]): item
+        for item in simulations_payload["simulations"]
+        if isinstance(item, dict) and "name" in item
     }
-    manifest_path = data_dir / "dl4HMF_manifest.json"
-    write_json_atomic(manifest_path, manifest)
-    print(f"Saved manifest: {manifest_path}")
-    print("Run the plotter with:")
-    print(shell_command_text(plot_command))
+    snapshots = {
+        spec.name: resolve_snapshot(session=session, spec=spec, simulations_by_name=simulations_by_name)
+        for spec in SIMULATIONS
+    }
+    redshifts = [snapshots[spec.name]["redshift"] for spec in SIMULATIONS]
+    if not np.allclose(redshifts, redshifts[0], rtol=0.0, atol=REDSHIFT_TOLERANCE):
+        raise ProductError("TNG50, TNG100, and TNG300 snapshot-99 redshifts differ.")
+    redshift = float(redshifts[0])
 
+    records: list[dict[str, Any]] = []
+    for spec in SIMULATIONS:
+        paths = simulation_paths(data_dir=data_dir, spec=spec)
+        output_path = paths["output"]
+        if output_path.exists() and not args.overwrite:
+            # Final provenance allows reuse without retaining raw fields.
+            with h5py.File(output_path, "r") as ExistingFile:
+                counts = {
+                    "input_group_count": int(ExistingFile["Header"].attrs["dl4HMF_input_group_count"]),
+                    "selected_group_count": int(ExistingFile["Header"].attrs["dl4HMF_selected_group_count"]),
+                }
+            if not 0 < counts["selected_group_count"] <= counts["input_group_count"]:
+                raise ProductError(f"{output_path}: invalid selection counts.")
+            counts["rejected_group_count"] = counts["input_group_count"] - counts["selected_group_count"]
+            final_counts = validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
+            print(f"Reusing validated catalog: {output_path}")
+        else:
+            # Process one run at a time; remove raw fields on success or failure.
+            with tempfile.TemporaryDirectory(prefix=f".{spec.name}-", dir=data_dir) as FieldDirectory:
+                mass_path, mass_length, mass_url = ensure_field_cache(
+                    spec=spec,
+                    field=MASS_FIELD,
+                    path=Path(FieldDirectory) / f"{MASS_FIELD}.hdf5",
+                    overwrite=args.overwrite,
+                )
+                group_len_path, group_len_length, group_len_url = ensure_field_cache(
+                    spec=spec,
+                    field=GROUP_LEN_FIELD,
+                    path=Path(FieldDirectory) / f"{GROUP_LEN_FIELD}.hdf5",
+                    overwrite=args.overwrite,
+                )
+                if mass_length != group_len_length:
+                    raise ProductError(
+                        f"{spec.name}: cached field lengths differ: "
+                        f"{mass_length} versus {group_len_length}."
+                    )
+                masses_native, group_lengths = load_mass_and_group_length(mass_path=mass_path, group_len_path=group_len_path)
+                selected_masses, counts = select_resolved_masses(masses_native=masses_native, group_lengths=group_lengths)
+                write_final_file(path=output_path, spec=spec, redshift=redshift, selected_masses=selected_masses, counts=counts)
+                final_counts = validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
+        records.append(
+            {
+                "simulation": spec.name,
+                "snapshot": SNAPSHOT,
+                "redshift": redshift,
+                "h": TNG_H,
+                "box": box_metadata(spec=spec),
+                "dm_particle_mass_msun": spec.dm_particle_mass_msun,
+                "fields": {
+                    FieldName: {
+                        "api_url": field_api_url(spec=spec, field=FieldName),
+                        "unit": "1e10 M_sun / h" if FieldName == MASS_FIELD else "count",
+                        "count": counts["input_group_count"],
+                        "retained": False,
+                    }
+                    for FieldName in (MASS_FIELD, GROUP_LEN_FIELD)
+                },
+                "selection": {
+                    "field": GROUP_LEN_FIELD,
+                    "operator": ">=",
+                    "threshold": MIN_GROUP_LEN,
+                    "scope": "z=0 FoF group catalogue",
+                    "meaning": "dark-matter particle count in the FoF group",
+                },
+                "counts": {**counts, **final_counts},
+                "output": {
+                    "path": str(output_path.resolve()),
+                    "plot_glob": str(output_path.parent / "fof_subhalo_tab_099.*.hdf5"),
+                    "datasets": [f"Group/{MASS_FIELD}"],
+                    "header_attributes": ["Redshift"],
+                },
+            }
+        )
+        print(
+            f"{spec.name}: {counts['input_group_count']} input groups, "
+            f"{counts['selected_group_count']} with {GROUP_LEN_FIELD} >= "
+            f"{MIN_GROUP_LEN}, {counts['rejected_group_count']} rejected; "
+            f"final file {output_path}"
+        )
+finally:
+    session.close()
 
-if __name__ == "__main__":
-    main()
+data_dir = data_dir.resolve()
+plot_output = data_dir / "tng50_tng100_tng300_hmf_z0"
+plot_command = [
+    sys.executable,
+    str(Path(__file__).with_name("plot_TNG_HMF.py")),
+    "--tng50",
+    str(data_dir / "TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    "--tng100",
+    str(data_dir / "TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    "--tng300",
+    str(data_dir / "TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    "--min-particles",
+    str(MIN_GROUP_LEN),
+    "--output",
+    str(plot_output),
+]
+manifest = {
+    "schema_version": SCHEMA_VERSION,
+    "product": "z=0 TNG HMF filtered by GroupLen >= 500",
+    "snapshot": SNAPSHOT,
+    "redshift": records[0]["redshift"],
+    "h": TNG_H,
+    "mass_field": MASS_FIELD,
+    "mass_field_unit": "1e10 M_sun / h",
+    "mass_conversion_to_msun": "Group_M_Crit200 * 1e10 / h",
+    "group_len_field": GROUP_LEN_FIELD,
+    "group_len_unit": "count",
+    "selection": {
+        "field": GROUP_LEN_FIELD,
+        "operator": ">=",
+        "threshold": MIN_GROUP_LEN,
+        "applies_to": [spec.name for spec in SIMULATIONS],
+        "scope": "z=0 FoF group catalogue",
+        "meaning": "dark-matter particle count in the FoF group",
+    },
+    "full_box_volumes": {
+        spec.name: box_metadata(spec=spec) for spec in SIMULATIONS
+    },
+    "simulations": records,
+    "final_files_contain": [f"Group/{MASS_FIELD}", "Header.attrs[Redshift]"],
+    "final_files_do_not_contain": [f"Group/{GROUP_LEN_FIELD}"],
+    "temporary_fields_retained": False,
+    "plot_command": plot_command,
+    "plot_command_shell": shell_command_text(command=plot_command),
+    "plot_output": str(plot_output.resolve()),
+}
+manifest_path = data_dir / "dl4HMF_manifest.json"
+write_json_atomic(path=manifest_path, payload=manifest)
+print(f"Saved manifest: {manifest_path}")
+print("Run the plotter with:")
+print(shell_command_text(command=plot_command))

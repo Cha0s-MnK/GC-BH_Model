@@ -1,4 +1,6 @@
-"""Gao+2024 GC formation-and-placement stage.
+#!/usr/bin/env python3
+"""
+Gao+2024 GC formation-and-placement stage.
 
 This script reads one fixed merger tree per target halo, identifies GC-forming
 events from halo growth along each branch, samples a cluster initial mass
@@ -12,6 +14,10 @@ flow is:
 1. load one corrected tree from the configured fixed-tree directory
 2. walk every retained branch node and identify rapid-growth events
 3. form GCs and assign their birth radii
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/main.py
+Author: Chuizheng Kong
+Date:   2026-10-23
 """
 
 import argparse
@@ -54,6 +60,7 @@ def _build_arg_parser():
         default=Path.cwd(),
         help="Directory where all_<Ns>.txt is written.",
     )
+    parser.add_argument("--final_z", type=float, default=0.0, help="finite, non-negative final redshift; form GCs only at z >= final_z")
     parser.add_argument("--p2", type=float, default=6.75, help="GC formation-efficiency normalization")
     parser.add_argument("--p3", type=float, default=0.5, help="halo growth-rate threshold for triggering GC formation")
     parser.add_argument("--lg_cut-off_mass", dest="lg_cut_off_mass", type=float, default=7.0, help="log10 Schechter cutoff mass Mc in Msun")
@@ -102,6 +109,7 @@ _parser = _build_arg_parser()
 args = _parser.parse_args()
 
 try:
+    FinalZ = check_finite_non_negative(args.final_z, name="Final redshift final_z")
     Mmin = check_finite_positive(args.Mmin, name="Minimum cluster mass Mmin")
     if Mmin >= 1.0e6:
         raise ValueError(f"Minimum cluster mass Mmin must be less than 1e6 Msun, but got Mmin = {Mmin}!")
@@ -748,6 +756,9 @@ for tree_entry in formation_tree_entries:
     clusters = []
     galaxy_scatter = {int(branch): np.random.normal(0.0, 0.3) for branch in np.unique(mpi)}
     for i in range(0, len(m)) : #for each halo in the merger tree
+        # Later tree nodes remain available for descendant IDs, but cannot form new GCs.
+        if redshifts[i] < FinalZ:
+            continue
         mass = m[i] #mass of this halo
         fpID = fp[i] #ID of the main progenitor
         jj = jsp[i] * 1.0e3 / ReducedH0 # [(kpc/h)(km/s)] --> [pc(km/s)]

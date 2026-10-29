@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Licensed under BSD-3-Clause License - see LICENSE
-
 """
 Reproduce the Choksi, Gnedin & Li (2018) GC-system figures from local outputs.
 
@@ -9,7 +7,12 @@ products from one model output directory in ``/lingshan/disk3/subonan/_outputs``
 and uses persistent, machine-readable observational tables cached under
 ``/home/subonan/High-z SMBHs/data/Choksi+2018``. It does not modify the
 existing run or plotting pipeline.
+
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Choksi+2018.py
+Author: Chuizheng Kong
+Date:   2026-10-23
 """
+# Licensed under BSD-3-Clause License - see LICENSE
 
 from __future__ import annotations
 
@@ -56,7 +59,7 @@ if str(SRC_DIR) not in sys.path:
 
 from config import E, ReducedH0, Mstar_SMHM, Redshift2CosmicAge, STD_DPI  # noqa: E402
 from load_obs import load_choksi_observations  # noqa: E402
-from load_output import build_choksi_model, load_choksi_paper_model  # noqa: E402
+from load_output import build_choksi_model, load_choksi_paper_model, load_run_metadata  # noqa: E402
 from plot_common import plot_dir as default_plot_dir  # noqa: E402
 
 np.random.seed(1)
@@ -1418,6 +1421,11 @@ def main() -> None:
     out_dir = args.out_dir.resolve()
     plot_dir = default_plot_dir(out_dir, "Choksi+2018")
     plot_dir.mkdir(parents=True, exist_ok=True)
+
+    # A plotting override cannot manufacture present-day simulation results.
+    if float(load_run_metadata(out_dir).get("final_redshift", 0.0)) > 0.0:
+        print("Choksi+2018 Figs. 01-10 skipped: this suite requires z=0 results.")
+        return
 
     _apply_plot_style()
     observations = load_choksi_observations()

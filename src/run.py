@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-
 """
 Batch driver for the Python rewrite of Kong+2026 GC evolution.
 
@@ -16,7 +15,7 @@ The script performs three major steps:
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py
 Author: Chuizheng Kong
-Date:   2026-10-22
+Date:   2026-10-23
 """
 
 from __future__ import annotations
@@ -326,8 +325,6 @@ def _parse_out_z(text: str) -> List[float]:
         if not tok:
             continue
         value = check_finite_non_negative(float(tok), name="Output redshift z")
-        if abs(value) < 1.0e-12:
-            continue
         if value in seen:
             continue
         seen.add(value)
@@ -871,6 +868,8 @@ def _build_halo_summary_table(
     ns_tag: str,
     central_history_by_halo: Dict[int, Sequence[dict]] | None = None,
     eddington_ratio: float = 0.0,
+    FinalZ: float = 0.0,
+    SatelliteCentralMassByHalo: Dict[int, float] | None = None,
 ) -> pd.DataFrame:
     """Build one halo-level summary table, including sampled NSC and SMBH masses."""
 
@@ -910,15 +909,19 @@ def _build_halo_summary_table(
         central_events = list((central_history_by_halo or {}).get(int(hid0), []))
         m_smbh_init, m_smbh_final = _central_bh_masses_at_redshift(
             central_events,
-            0.0,
+            float(FinalZ),
             eddington_ratio,
         )
         depos_sample = _sample_deposited_stellar_mass(
             _tmp_product_path(Path(per_halo_dir), "depos_halo", int(hid0), str(ns_tag)),
-            z_out=0.0,
+            z_out=float(FinalZ),
         )
         sunk_mask = np.isin(s, np.asarray([STAT_SUNK_GC, STAT_SUNK_BH], dtype=int))
-        m_imbh_final_tot = float(m_smbh_final + np.sum(imbh_final[(imbh_init > 0.0) & (~sunk_mask)]))
+        # Sunk BHs in satellites that have not merged remain outside the MPB center.
+        m_imbh_final_tot = float(
+            m_smbh_final + (SatelliteCentralMassByHalo or {}).get(int(hid0), 0.0)
+            + np.sum(imbh_final[(imbh_init > 0.0) & (~sunk_mask)])
+        )
         rows.append(
             {
                 "hid_z0": int(hid0),
@@ -1033,7 +1036,8 @@ def _build_halo_summary_by_z_table(
        per_halo_dir: Path,
        ns_tag: str,
        central_history_by_halo: Dict[int, Sequence[dict]] | None = None,
-       eddington_ratio: float = 0.0) -> pd.DataFrame:
+       eddington_ratio: float = 0.0,
+       FinalZ: float = 0.0) -> pd.DataFrame:
     """Build one long-format halo summary table across requested output redshifts."""
 
     all_rows_arr = np.asarray(all_rows, dtype=object)
@@ -1048,7 +1052,7 @@ def _build_halo_summary_by_z_table(
 
     hid = _exact_int_column(all_rows_arr[:, 0], "formation halo IDs", non_negative=True)
     t_z0 = float(Redshift2CosmicAge(0.0, time_unit="Gyr"))
-    output_redshifts = [0.0] + [check_finite_non_negative(float(z), name="Output redshift z_out") for z in out_redshifts]
+    output_redshifts = [float(FinalZ)] + [check_finite_non_negative(float(z), name="Output redshift z_out") for z in out_redshifts]
     unique_hids = np.unique(hid)
     mpb_by_halo = {
         int(hid0): read_haloevo_mpb(_tree_file_for_halo(tree_dir, int(hid0)))
@@ -1565,7 +1569,7 @@ def _read_main_spatial_all(path: Path) -> np.ndarray:
         raise ValueError(
             f"{path} contains no GC rows. main_spatial.py likely selected no halos in the requested "
             "descendant z=0 mass window, found no usable tree entries in the configured tree directory, "
-            "or formed no GCs in the selected run."
+            "or formed no GCs at or before the requested final redshift."
         )
     n_expected = 13
     rows: List[List[object]] = []
@@ -1652,7 +1656,8 @@ def _run_main_spatial_for_ns(
     run_all: int,
     log_mh_min: float,
     log_mh_max: float,
-    n_halos: int) -> Path:
+    n_halos: int,
+    FinalZ: float = 0.0) -> Path:
     Mmin, IMBH = _validate_formation_parameters(Mmin, IMBH)
     fit = validate_imbh_fit(fit)
     ns_str = f"{float(ns_value):.1f}"
@@ -1677,6 +1682,8 @@ def _run_main_spatial_for_ns(
         f"{float(Mmin):g}",
         "--IMBH",
         f"{float(IMBH):g}",
+        "--final_z",
+        repr(float(FinalZ)),
         "--fit",
         fit,
         "--run-all",
@@ -2061,6 +2068,8 @@ def _evolve_one_segmented_branch_task(
     tree_rows: np.ndarray,
     mpb_branch: int,
     branch_final_redshift: float,
+    TerminalBranch: bool,
+    FinalZ: float,
     ns: float,
     ns_tag: str,
     tmp_work_dir: str,
@@ -2079,7 +2088,7 @@ def _evolve_one_segmented_branch_task(
     mpb_branch_i = int(mpb_branch)
     if branch < 0 or mpb_branch_i < 0:
         raise ValueError(f"Halo {hz0_i} branch IDs must be non-negative.")
-    if branch != mpb_branch_i and float(branch_final_redshift) < 0.0:
+    if not TerminalBranch and float(branch_final_redshift) < 0.0:
         raise ValueError(f"Halo {hz0_i} branch {branch} has an invalid final redshift.")
     tree_rows_arr = np.asarray(tree_rows, dtype=object)
     tmp_work_dir_p = Path(tmp_work_dir)
@@ -2095,7 +2104,7 @@ def _evolve_one_segmented_branch_task(
     t_z0 = float(Redshift2CosmicAge(0.0, time_unit="Gyr"))
     final_records: Dict[int, tuple[int, float, float, float, float]] = {}
     imbh_inventory_by_z: Dict[float, float] = {
-        float(z): 0.0 for z in ([0.0] + [float(v) for v in out_redshifts])
+        float(z): 0.0 for z in ([float(FinalZ)] + [float(v) for v in out_redshifts])
     }
     live_states: List[dict] = initial_states_arr
     AccretionEpisodes = BuildAccretionEpisodes(
@@ -2260,7 +2269,7 @@ def _evolve_one_segmented_branch_task(
             EddingtonMode=EddingtonMode,
             DurationMyr=DurationMyr,
             P3=P3,
-            inventory_redshifts=[0.0] + [float(z) for z in out_redshifts],
+            inventory_redshifts=[float(FinalZ)] + [float(z) for z in out_redshifts],
         )
         gcfin_arr = _check_gcfin_array(gcfin_arr, f"halo {hz0_i} branch {branch}")
         depo_arr = np.asarray(depo_arr, dtype=float)
@@ -2295,7 +2304,7 @@ def _evolve_one_segmented_branch_task(
 
         for state, out_row, depo_i in zip(live_states, gcfin_arr, depo_arr):
             if bool(state.get("deposit_only", False)):
-                if branch != mpb_branch_i:
+                if not TerminalBranch:
                     channels_msun = _imported_deposition_channels(depo_i, selected_deposit_bins)
                     if float(np.sum(channels_msun)) > 0.0:
                         continued_depo = _deposit_only_state_from_state(
@@ -2317,7 +2326,7 @@ def _evolve_one_segmented_branch_task(
                 float(out_row[8]),
                 name="segmented survivor IMBH mass",
             )
-            if branch != mpb_branch_i:
+            if not TerminalBranch:
                 channels_msun = _imported_deposition_channels(depo_i, selected_deposit_bins)
                 if float(np.sum(channels_msun)) > 0.0:
                     continued_depo = _deposit_only_state_from_state(
@@ -2329,7 +2338,7 @@ def _evolve_one_segmented_branch_task(
                     if provenance not in depo_import_provenance:
                         depo_import_provenance.add(provenance)
                         depo_imports.append(continued_depo)
-            if status_i in (STAT_ALIVE, STAT_WANDER) and branch != mpb_branch_i:
+            if status_i in (STAT_ALIVE, STAT_WANDER) and not TerminalBranch:
                 current_mass = M_IMBH_current if status_i == STAT_WANDER else m_stellar + M_IMBH_current
                 if current_mass > 0.0:
                     continued = dict(state)
@@ -2411,7 +2420,8 @@ def _evolve_one_segmented_halo_task(
     P3: float,
     satellite_jobs: int,
     out_redshifts: Sequence[float],
-) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
+    FinalZ: float = 0.0,
+) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float], float]:
     """Evolve one halo with dependency-aware branch continuation."""
 
     tmp_work_dir_p = Path(tmp_work_dir)
@@ -2436,20 +2446,24 @@ def _evolve_one_segmented_halo_task(
     for global_index, row, branch_id in zip(halo_global_indices_arr, halo_rows_arr, branch_ids_arr):
         initial_by_branch.setdefault(int(branch_id), []).append(_state_from_formation_row(int(global_index), row))
 
-    events_by_source = _required_branch_events(tree_rows_arr, set(initial_by_branch.keys()), mpb_branch)
+    # Cut future merger edges, keeping their live branches as independent endpoint roots.
+    events_by_source = {
+        Source: Event
+        for Source, Event in _required_branch_events(tree_rows_arr, set(initial_by_branch.keys()), mpb_branch).items()
+        if Event.z_merge >= FinalZ
+    }
     children_by_recipient: Dict[int, List[int]] = {}
     for event in events_by_source.values():
         children_by_recipient.setdefault(int(event.recipient_branch_id), []).append(int(event.source_branch_id))
     for child_list in children_by_recipient.values():
         child_list.sort()
 
-    branch_set = set(initial_by_branch.keys()) | set(events_by_source.keys()) | {int(mpb_branch)}
+    branch_set = (
+        set(initial_by_branch) | set(events_by_source) | {int(mpb_branch)}
+        | {int(Event.recipient_branch_id) for Event in events_by_source.values()}
+    )
+    TerminalBranches = branch_set.difference(events_by_source)
     non_mpb_branches = sorted(branch_set.difference({int(mpb_branch)}))
-    if any(branch not in events_by_source for branch in non_mpb_branches):
-        unresolved = sorted(branch for branch in non_mpb_branches if branch not in events_by_source)
-        raise RuntimeError(
-            f"Halo {int(hz0)} has unresolved non-MPB branch events: {unresolved}"
-        )
 
     def branch_kwargs(branch: int) -> dict:
         child_ids = children_by_recipient.get(int(branch), [])
@@ -2469,9 +2483,11 @@ def _evolve_one_segmented_halo_task(
             "tree_rows": tree_rows_arr,
             "mpb_branch": int(mpb_branch),
             "branch_final_redshift": (
-                0.0 if int(branch) == int(mpb_branch)
-                else float(events_by_source[int(branch)].z_merge)
+                float(events_by_source[int(branch)].z_merge)
+                if int(branch) in events_by_source else float(FinalZ)
             ),
+            "TerminalBranch": int(branch) in TerminalBranches,
+            "FinalZ": float(FinalZ),
             "ns": float(ns),
             "ns_tag": str(ns_tag),
             "tmp_work_dir": str(tmp_work_dir_p),
@@ -2502,7 +2518,9 @@ def _evolve_one_segmented_halo_task(
             order.append(branch_i)
 
     postorder: List[int] = []
-    validate_postorder(int(mpb_branch), set(), set(), postorder)
+    VisitedBranches: set[int] = set()
+    for TerminalId in sorted(TerminalBranches):
+        validate_postorder(TerminalId, set(), VisitedBranches, postorder)
     expected_non_mpb = set(non_mpb_branches)
     if set(postorder) != expected_non_mpb:
         unresolved = sorted(expected_non_mpb.difference(postorder))
@@ -2560,7 +2578,7 @@ def _evolve_one_segmented_halo_task(
 
     final_records: Dict[int, tuple[int, float, float, float, float]] = {}
     imbh_inventory_by_z: Dict[float, float] = {
-        float(z): 0.0 for z in ([0.0] + [float(v) for v in out_redshifts])
+        float(z): 0.0 for z in ([float(FinalZ)] + [float(v) for v in out_redshifts])
     }
     depos_rows: List[tuple[float, int, str]] = []
     for branch in sorted(results_by_branch):
@@ -2637,6 +2655,7 @@ def _evolve_one_segmented_halo_task(
         M_IMBH_final,
         list(mpb_result.central_history),
         {float(k): float(v) for k, v in imbh_inventory_by_z.items()},
+        float(sum(results_by_branch[Branch].M_SMBH_current for Branch in TerminalBranches if Branch != int(mpb_branch))),
     )
 
 
@@ -2666,7 +2685,8 @@ def _run_single_ns_pipeline(
     DurationMyr: float,
     out_redshifts: Sequence[float],
     main_jobs: int,
-    satellite_jobs: int) -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    satellite_jobs: int,
+    FinalZ: float = 0.0) -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Run formation and evolution once for one Sérsic index value."""
 
     Mmin, IMBH = _validate_formation_parameters(Mmin, IMBH)
@@ -2694,7 +2714,8 @@ def _run_single_ns_pipeline(
         run_all=run_all,
         log_mh_min=log_mh_min,
         log_mh_max=log_mh_max,
-        n_halos=n_halos)
+        n_halos=n_halos,
+        FinalZ=FinalZ)
     eff_summary_src = stage_dir / f"eff_radius_summary_{float(ns):.1f}.csv"
     if eff_summary_src.exists():
         shutil.copy2(eff_summary_src, output_dir / "eff_radius_summary.csv")
@@ -2723,13 +2744,14 @@ def _run_single_ns_pipeline(
     main_jobs = _validate_worker_count(main_jobs, "main_jobs")
     satellite_jobs = _validate_worker_count(satellite_jobs, "satellite_jobs")
     central_history_by_halo: Dict[int, List[dict]] = {}
+    SatelliteCentralMassByHalo: Dict[int, float] = {}
     branch_ids = _branch_ids_for_rows(all_rows, tree_dir)
 
     if main_jobs == 1:
         for hz0 in unique_halos:
             idx = halo_index_map[int(hz0)]
             print(f"N_s={ns_tag}: segmented dynamic evolution for halo {hz0} ({len(idx)} GCs)")
-            hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory = _evolve_one_segmented_halo_task(
+            hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory, SatelliteCentralMass = _evolve_one_segmented_halo_task(
                 hz0=int(hz0),
                 halo_global_indices=idx.astype(int),
                 halo_rows=np.array(all_rows[idx, :], dtype=object, copy=True),
@@ -2746,6 +2768,7 @@ def _run_single_ns_pipeline(
                 P3=p3,
                 satellite_jobs=satellite_jobs,
                 out_redshifts=out_redshifts,
+                FinalZ=FinalZ,
             )
             status[idx] = status_h
             m_final[idx] = m_final_h
@@ -2753,6 +2776,7 @@ def _run_single_ns_pipeline(
             r_final[idx] = r_final_h
             M_IMBH_final[idx] = M_IMBH_final_h
             central_history_by_halo[int(hz0_ret)] = list(central_history)
+            SatelliteCentralMassByHalo[int(hz0_ret)] = SatelliteCentralMass
     else:
         max_workers = min(main_jobs, len(unique_halos))
         futures = {}
@@ -2777,12 +2801,13 @@ def _run_single_ns_pipeline(
                     P3=p3,
                     satellite_jobs=satellite_jobs,
                     out_redshifts=out_redshifts,
+                    FinalZ=FinalZ,
                 )
                 futures[fut] = int(hz0)
 
             completed = 0
             for fut in as_completed(futures):
-                hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory = fut.result()
+                hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory, SatelliteCentralMass = fut.result()
                 idx = halo_index_map[hz0_ret]
                 status[idx] = status_h
                 m_final[idx] = m_final_h
@@ -2790,6 +2815,7 @@ def _run_single_ns_pipeline(
                 r_final[idx] = r_final_h
                 M_IMBH_final[idx] = M_IMBH_final_h
                 central_history_by_halo[int(hz0_ret)] = list(central_history)
+                SatelliteCentralMassByHalo[int(hz0_ret)] = SatelliteCentralMass
                 completed += 1
                 if (completed == 1 or completed % 10 == 0 or completed == len(unique_halos)):
                     print(f"N_s={ns_tag}: completed {completed}/{len(unique_halos)} segmented halos")
@@ -2836,6 +2862,8 @@ def _run_single_ns_pipeline(
         ns_tag=ns_tag,
         central_history_by_halo=central_history_by_halo,
         eddington_ratio=eddington_ratio,
+        FinalZ=FinalZ,
+        SatelliteCentralMassByHalo=SatelliteCentralMassByHalo,
     )
     halo_summary_df.to_csv(output_dir / "haloSummary.csv", index=False, float_format="%.17g")
     halo_summary_by_z_df = _build_halo_summary_by_z_table(
@@ -2848,6 +2876,7 @@ def _run_single_ns_pipeline(
         ns_tag=ns_tag,
         central_history_by_halo=central_history_by_halo,
         eddington_ratio=eddington_ratio,
+        FinalZ=FinalZ,
     )
     halo_summary_by_z_df.to_csv(output_dir / "haloSummaryByZ.csv", index=False, float_format="%.17g")
     WriteCentralEvents(OutputDir=output_dir, Histories=central_history_by_halo)
@@ -2879,8 +2908,9 @@ def main() -> None:
     # Physics/evolution controls used by the active Python GCevo rewrite.
     parser.add_argument("--ts-m", type=float, default=0.2, help="adaptive mass-loss timestep factor for evo")
     parser.add_argument("--ts-r", type=float, default=0.2, help="adaptive orbital-decay timestep factor for evo")
-    parser.add_argument("--out_z", dest="out_z", type=str, default=OUT_Z_DEFAULT, help=("comma-separated output redshifts for halo-level "
-                        "sunk-BH and NSC-mass summaries; z=0 is always included automatically"))
+    parser.add_argument("--final_z", type=float, default=0.0, help="finite, non-negative final redshift; 0 preserves the full run to z=0")
+    parser.add_argument("--out_z", dest="out_z", type=str, default=OUT_Z_DEFAULT, help=("comma-separated extra output redshifts for halo-level "
+                        "sunk-BH and NSC-mass summaries; final_z is always included; values below final_z are skipped"))
     parser.add_argument(
         "--Eddington",
         type=float,
@@ -2983,6 +3013,10 @@ def main() -> None:
         parser.error("--jobs has been removed; use --main_jobs for different halos and --satellite_jobs for satellite branches")
     args = parser.parse_args()
     try:
+        FinalZ = check_finite_non_negative(args.final_z, name="Final redshift final_z")
+        RequestedOutZ = _parse_out_z(args.out_z)
+        out_redshifts = [Z for Z in RequestedOutZ if Z > FinalZ]
+        SkippedOutZ = [Z for Z in RequestedOutZ if Z < FinalZ]
         Mmin, IMBH = _validate_formation_parameters(args.Mmin, args.IMBH)
         fit = validate_imbh_fit(args.fit)
         main_jobs = _validate_worker_count(args.main_jobs, "main_jobs")
@@ -2991,6 +3025,8 @@ def main() -> None:
     except ValueError as exc:
         parser.error(str(exc))
 
+    if SkippedOutZ:
+        print(f"OUTPUT_REDSHIFTS_SKIPPED final_z={FinalZ:g}: {SkippedOutZ}")
     _report_parallel_capacity(main_jobs, satellite_jobs)
 
     data_dir, tree_dir = _check_project_layout(
@@ -3011,7 +3047,6 @@ def main() -> None:
     elif args.clear_output == 2:
         _clear_dir_contents(output_dir)
 
-    out_redshifts = _parse_out_z(args.out_z)
     eddington_ratio = check_finite_non_negative(args.Eddington, name="Eddington ratio f_Eddington")
     z_snap = _build_snap_map(SNAPS_PATH)
 
@@ -3057,7 +3092,8 @@ def main() -> None:
             DurationMyr=DurationMyr,
             out_redshifts=out_redshifts,
             main_jobs=main_jobs,
-            satellite_jobs=satellite_jobs)
+            satellite_jobs=satellite_jobs,
+            FinalZ=FinalZ)
 
         _build_mpb_csv_from_trees(
             tree_dir=tree_dir,
@@ -3089,9 +3125,12 @@ def main() -> None:
             "main_jobs": int(main_jobs),
             "satellite_jobs": int(satellite_jobs),
             "tree_dir": str(tree_dir.resolve()),
-            "final_redshift": 0.0,
+            "final_redshift": float(FinalZ),
+            "lookback_time_origin_redshift": 0.0,
+            "requested_out_z": [float(Z) for Z in RequestedOutZ],
+            "skipped_out_z": [float(Z) for Z in SkippedOutZ],
             "out_z": [float(z) for z in out_redshifts],
-            "output_redshifts": [0.0] + [float(z) for z in out_redshifts],
+            "output_redshifts": [float(FinalZ)] + [float(z) for z in out_redshifts],
             "ts_m": float(args.ts_m),
             "ts_r": float(args.ts_r),
             "Eddington": float(eddington_ratio),
@@ -3153,7 +3192,8 @@ def main() -> None:
             "final_imbh_total_column": "M_IMBH_final_tot",
             "initial_smbh_mass_column": "M_SMBH_init",
             "final_smbh_mass_column": "M_SMBH_final",
-            "final_smbh_mass_source": "stored halo central BH state",
+            "final_smbh_mass_source": "stored MPB central BH state",
+            "unmerged_satellite_policy": "Retain GCs in their local host through final_redshift; satellite centers contribute only to total BH inventory until merger.",
             "central_stellar_mass_column": "M_NSC",
             "central_bh_mass_column": "M_SMBH_final",
             "final_gc_stellar_mass_column": "M_GC_final",
@@ -3169,7 +3209,7 @@ def main() -> None:
             "M_IMBH_init_definition": "Initial IMBH seed mass assigned at GC formation.",
             "M_IMBH_final_definition": "Final GC-line BH mass without non-central Eddington growth; for sunk rows this is the central drop-in mass.",
             "M_IMBH_init_tot_definition": "Sum of initial IMBH seed masses over all seeded GC rows.",
-            "M_IMBH_final_tot_definition": "z=0 total BH inventory, equal to stored M_SMBH_final plus M_IMBH_final for seeded rows not sunk to the centre.",
+            "M_IMBH_final_tot_definition": "Total BH inventory at final_redshift: MPB central BH, central BHs in unmerged satellites, and seeded non-sunk GC-line BHs.",
             "M_SMBH_init_definition": "Sum of initial seed masses for BHs that enter or are born in the central region.",
             "M_SMBH_final_definition": "Stored halo central BH mass at the relevant output epoch.",
             "M_GC_final_definition": (
@@ -3185,7 +3225,7 @@ def main() -> None:
             "haloSummaryByZ_definition": (
                 "Redshift-resolved deposited stellar NSC sample and central BH state. "
                 "Non-central IMBH inventories are not included in haloSummaryByZ; "
-                "z=0 total BH inventory is stored in M_IMBH_final_tot in haloSummary. "
+                "The final_redshift total BH inventory is stored in M_IMBH_final_tot in haloSummary. "
                 "Deposit-sampling diagnostics record the closest deposited-profile block used for each z_out."
             ),
             "plot_schema": {

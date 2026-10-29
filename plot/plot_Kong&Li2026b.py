@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-# Licensed under BSD-3-Clause License - see LICENSE
+"""
+Kong & Li 2026 suite b figures for the High-z SMBH Seeds project.
 
-"""Kong & Li 2026 suite b figures for the High-z SMBH Seeds project."""
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Kong&Li2026b.py
+Author: Chuizheng Kong
+Date:   2026-10-25
+"""
+# Licensed under BSD-3-Clause License - see LICENSE
 
 import argparse
 import json
@@ -92,12 +97,11 @@ FIG04_TARGET_REDSHIFT = 7.0
 FIG04_REDSHIFT_ROW_ATOL = 1.0e-10
 FIG04_MAX_PANELS = 9
 FIG04_SATELLITE_CMAP = "jet"
-TNG_CATALOGUE_ROOT = Path("/lingshan/disk3/subonan/TNG50+100-1-Dark")
+TNG_CATALOGUE_ROOT = Path("/lingshan/disk3/czkong/TNG50-1-Dark")
 TNG_TARGET_MANIFEST_FILENAME = "target_manifest_dark.csv"
 TNG_TARGET_METADATA_FILENAME = "targets_z0_dark.json"
 TNG_TREE_LOOKUP_FILENAME = "halo_tree_lookup.csv"
-TNG_FIXED_TREE_ROOT = Path("/lingshan/disk3/subonan/TNG50+100-1-Dark_Full/fixed_trees")
-
+TNG_FIXED_TREE_ROOT = Path("/lingshan/disk3/czkong/TNG50-1-Dark/fixed_trees")
 
 def _integer_values(values, name, non_negative=False):
     raw = np.asarray(values, dtype=object).reshape(-1)
@@ -810,7 +814,10 @@ def main():
     with (out_dir / "run_metadata.json").open("r", encoding="utf-8") as handle:
         metadata = json.load(handle)
     n_s = float(metadata["N_S"])
-    final_redshift = float(metadata.get("final_redshift", 0.0))
+    final_redshift = check_finite_non_negative(metadata.get("final_redshift", 0.0), name="Run final redshift")
+    if final_redshift > 7.04:
+        print("Kong&Li2026b Figs. 01-04 skipped: the required z=7.04 selection has not been reached.")
+        return
     summary = pd.read_csv(out_dir / "haloSummaryByZ.csv", dtype=str).rename(columns={
         "hid_z0": "halo_id_z0", "z_out": "redshift", "logMh_z_msun": "log10_halo_mass_at_redshift",
         "M_NSC": "nsc_mass_msun", "M_SMBH_init": "central_bh_mass_init_msun", "M_SMBH_final": "central_bh_mass_final_msun",
@@ -835,9 +842,11 @@ def main():
     with (TNG_CATALOGUE_ROOT / TNG_TARGET_METADATA_FILENAME).open("r", encoding="utf-8") as handle:
         catalogue_metadata = json.load(handle)
     volumes = catalogue_metadata["full_box_selection"]["volume_physical_cmpc3"]
-    tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"])
+    #tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"])
+    tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"]) if "tng100_1_dark" in volumes else np.nan
     manifest = pd.read_csv(TNG_CATALOGUE_ROOT / TNG_TARGET_MANIFEST_FILENAME, dtype=str)
-    manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark", "tng100_1_dark")}
+    #manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark", "tng100_1_dark")}
+    manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark")}
     lookup = pd.read_csv(out_dir / TNG_TREE_LOOKUP_FILENAME, dtype=str).rename(columns={"hid_z0": "halo_id_z0"})
     lookup["halo_id_z0"] = _integer_values(lookup["halo_id_z0"], "TNG halo-tree lookup IDs", non_negative=True)
     lookup["simulation_key"] = lookup["simulation_key"].astype(str).str.strip()
@@ -847,7 +856,8 @@ def main():
     summary["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in summary["halo_id_z0"]]
     final_gc["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in final_gc["halo_id_z0"]]
     output_counts = {key: int(value) for key, value in lookup["simulation_key"].value_counts().to_dict().items()}
-    context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes["tng100_1_dark"]), "tng100_weight": tng100_weight}
+    #context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes["tng100_1_dark"]), "tng100_weight": tng100_weight}
+    context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes.get("tng100_1_dark", np.nan)), "tng100_weight": tng100_weight}
     print(f"TNG volume normalisation: catalogue={TNG_CATALOGUE_ROOT}, manifest_counts={manifest_counts}, output_counts={output_counts}, V_TNG50={context['volume_tng50_cmpc3']:.12g} cMpc^3, V_TNG100={context['volume_tng100_cmpc3']:.12g} cMpc^3, w100={tng100_weight:.12g}.")
 
     points = pd.read_csv(DATA_ROOT / "Juodzbalis+2026Fig2" / "juodzbalis2026_fig2_points.csv")
@@ -870,6 +880,9 @@ def main():
 
     z_mask = np.isfinite(summary["redshift"]) & (np.abs(summary["redshift"] - 7.04) < FIG01_REDSHIFT_ATOL)
     z_rows = summary.loc[z_mask].sort_values("halo_id_z0").reset_index(drop=True)
+    if z_rows.empty:
+        print("Kong&Li2026b Figs. 01-04 skipped: no saved rows satisfy the z=7.04 selection.")
+        return
     deposit_path = out_dir / "depos.dat"
     try:
         deposit_table = _read_headered_whitespace_table(deposit_path)
@@ -880,7 +893,8 @@ def main():
             deposit_table[column] = _integer_values(deposit_table[column], f"{deposit_path} {column}", non_negative=True)
         for column in ("lookback_time_gyr", "r_inner_kpc", "r_outer_kpc", "m_star_no_evo_msun", "m_star_with_evo_msun"):
             deposit_table[column] = pd.to_numeric(deposit_table[column], errors="coerce")
-    final_age = Redshift2CosmicAge(float(final_redshift))
+    # Exported deposit and GC times use lookback from z=0, including early runs.
+    final_age = Redshift2CosmicAge(0.0)
     grouped = {} if not len(deposit_table) else {int(halo_id): group for halo_id, group in deposit_table.groupby("halo_id_z0", sort=True)}
     deposit = {"halo_ids": [], "r_outer_kpc": [], "cumulative_mass_msun": [], "cumulative_formed_mass_msun": [], "missing_halo_ids": []}
     for row in z_rows.itertuples(index=False):
@@ -961,8 +975,14 @@ def main():
     aperture_table = estimate_uv_magnitude_apertures(deposit, final_gc, int(best["halo_id_z0"]), uv_calibrations)
     fig02 = plot_fig02_uvmag(aperture_table)
     fig03, inventory = plot_fig03_halo_distribution(summary, best)
-    fig04, selection = plot_fig04_assembly(out_dir, summary, final_gc, context, score_table, best)
-    for figure, filename in ((fig01, FIGURE_01_FILENAME), (fig02, FIGURE_02_FILENAME), (fig03, FIGURE_03_FILENAME), (fig04, FIGURE_04_FILENAME)):
+    FiguresToSave = [(fig01, FIGURE_01_FILENAME), (fig02, FIGURE_02_FILENAME), (fig03, FIGURE_03_FILENAME)]
+    selection = None
+    if final_redshift <= FIG04_TARGET_REDSHIFT and np.isclose(summary["redshift"], FIG04_TARGET_REDSHIFT, rtol=0.0, atol=FIG04_REDSHIFT_ROW_ATOL).any():
+        fig04, selection = plot_fig04_assembly(out_dir, summary, final_gc, context, score_table, best)
+        FiguresToSave.append((fig04, FIGURE_04_FILENAME))
+    else:
+        print("Fig. 04 skipped: the required z=7 assembly summary is unavailable.")
+    for figure, filename in FiguresToSave:
         path = plot_dir / filename
         figure.savefig(path, dpi=STD_DPI, bbox_inches="tight")
         plt.close(figure)
@@ -970,9 +990,10 @@ def main():
     empty_redshifts = ", ".join(f"{float(value):.6g}" for value in inventory["empty_redshifts"])
     missing_best = ", ".join(f"{float(value):.6g}" for value in inventory["best_halo_missing_redshifts"])
     print(f"Fig. 03 halo distribution: plotted redshifts={len(inventory['redshifts'])}, excluded unavailable rows={inventory['excluded_unavailable_rows']}, empty redshifts=[{empty_redshifts}], bin width={FIG03_DISTR_BIN_WIDTH_DEX:.2f} dex, best halo_id_z0={inventory['best_halo_id_z0']}, best-halo track lines={len(inventory['best_halo_track'])}, missing best-halo redshifts=[{missing_best}].")
-    print("Fig. 04 assembly panels: " + ", ".join(f"{history['suite_label']} halo_id_z0={int(history['halo_id_z0'])} log10M_h,cat(z=7)={float(history['catalogue_log10_halo_mass']):.4f} raw-MPB-log10M_h(z=7)={float(history['main']['endpoint_log10_halo_mass']):.4f} N_sat={int(history['n_satellites'])}" for history in selection["histories"]))
-    if selection["rejected"]:
-        print("Fig. 04 discarded comparison candidates: " + ", ".join(str(item["halo_id_z0"]) for item in selection["rejected"]))
+    if selection is not None:
+        print("Fig. 04 assembly panels: " + ", ".join(f"{history['suite_label']} halo_id_z0={int(history['halo_id_z0'])} log10M_h,cat(z=7)={float(history['catalogue_log10_halo_mass']):.4f} raw-MPB-log10M_h(z=7)={float(history['main']['endpoint_log10_halo_mass']):.4f} N_sat={int(history['n_satellites'])}" for history in selection["histories"]))
+        if selection["rejected"]:
+            print("Fig. 04 discarded comparison candidates: " + ", ".join(str(item["halo_id_z0"]) for item in selection["rejected"]))
 
 
 if __name__ == "__main__":

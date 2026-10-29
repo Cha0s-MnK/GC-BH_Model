@@ -1,0 +1,217 @@
+{
+  "schema_version": 1,
+  "product": "z=0 TNG HMF filtered by GroupLen >= 500",
+  "snapshot": 99,
+  "redshift": 2.22044604925031e-16,
+  "h": 0.6774,
+  "mass_field": "Group_M_Crit200",
+  "mass_field_unit": "1e10 M_sun / h",
+  "mass_conversion_to_msun": "Group_M_Crit200 * 1e10 / h",
+  "group_len_field": "GroupLen",
+  "group_len_unit": "count",
+  "selection": {
+    "field": "GroupLen",
+    "operator": ">=",
+    "threshold": 500,
+    "applies_to": [
+      "TNG50-1-Dark",
+      "TNG100-1-Dark",
+      "TNG300-1-Dark"
+    ],
+    "scope": "z=0 FoF group catalogue",
+    "meaning": "dark-matter particle count in the FoF group"
+  },
+  "full_box_volumes": {
+    "TNG50-1-Dark": {
+      "side_cmpc_h": 35.0,
+      "side_cmpc": 51.668142899320934,
+      "volume_cmpc3": 137933.11879725818
+    },
+    "TNG100-1-Dark": {
+      "side_cmpc_h": 75.0,
+      "side_cmpc": 110.71744906997343,
+      "volume_cmpc3": 1357213.63248031
+    },
+    "TNG300-1-Dark": {
+      "side_cmpc_h": 205.0,
+      "side_cmpc": 302.62769412459403,
+      "volume_cmpc3": 27715709.85605198
+    }
+  },
+  "simulations": [
+    {
+      "simulation": "TNG50-1-Dark",
+      "snapshot": 99,
+      "redshift": 2.22044604925031e-16,
+      "h": 0.6774,
+      "box": {
+        "side_cmpc_h": 35.0,
+        "side_cmpc": 51.668142899320934,
+        "volume_cmpc3": 137933.11879725818
+      },
+      "dm_particle_mass_msun": 538438.25,
+      "fields": {
+        "Group_M_Crit200": {
+          "api_url": "https://www.tng-project.org/api/TNG50-1-Dark/files/groupcat-99/?Group=Group_M_Crit200",
+          "unit": "1e10 M_sun / h",
+          "count": 5851049,
+          "retained": false
+        },
+        "GroupLen": {
+          "api_url": "https://www.tng-project.org/api/TNG50-1-Dark/files/groupcat-99/?Group=GroupLen",
+          "unit": "count",
+          "count": 5851049,
+          "retained": false
+        }
+      },
+      "selection": {
+        "field": "GroupLen",
+        "operator": ">=",
+        "threshold": 500,
+        "scope": "z=0 FoF group catalogue",
+        "meaning": "dark-matter particle count in the FoF group"
+      },
+      "counts": {
+        "input_group_count": 5851049,
+        "selected_group_count": 402737,
+        "rejected_group_count": 5448312,
+        "selected_finite_positive_mass_count": 401843,
+        "final_group_count": 402737
+      },
+      "output": {
+        "path": "/home/czkong/HMF/TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.0.hdf5",
+        "plot_glob": "/home/czkong/HMF/TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+        "datasets": [
+          "Group/Group_M_Crit200"
+        ],
+        "header_attributes": [
+          "Redshift"
+        ]
+      }
+    },
+    {
+      "simulation": "TNG100-1-Dark",
+      "snapshot": 99,
+      "redshift": 2.22044604925031e-16,
+      "h": 0.6774,
+      "box": {
+        "side_cmpc_h": 75.0,
+        "side_cmpc": 110.71744906997343,
+        "volume_cmpc3": 1357213.63248031
+      },
+      "dm_particle_mass_msun": 8856510.6,
+      "fields": {
+        "Group_M_Crit200": {
+          "api_url": "https://www.tng-project.org/api/TNG100-1-Dark/files/groupcat-99/?Group=Group_M_Crit200",
+          "unit": "1e10 M_sun / h",
+          "count": 4231400,
+          "retained": false
+        },
+        "GroupLen": {
+          "api_url": "https://www.tng-project.org/api/TNG100-1-Dark/files/groupcat-99/?Group=GroupLen",
+          "unit": "count",
+          "count": 4231400,
+          "retained": false
+        }
+      },
+      "selection": {
+        "field": "GroupLen",
+        "operator": ">=",
+        "threshold": 500,
+        "scope": "z=0 FoF group catalogue",
+        "meaning": "dark-matter particle count in the FoF group"
+      },
+      "counts": {
+        "input_group_count": 4231400,
+        "selected_group_count": 312886,
+        "rejected_group_count": 3918514,
+        "selected_finite_positive_mass_count": 312686,
+        "final_group_count": 312886
+      },
+      "output": {
+        "path": "/home/czkong/HMF/TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.0.hdf5",
+        "plot_glob": "/home/czkong/HMF/TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+        "datasets": [
+          "Group/Group_M_Crit200"
+        ],
+        "header_attributes": [
+          "Redshift"
+        ]
+      }
+    },
+    {
+      "simulation": "TNG300-1-Dark",
+      "snapshot": 99,
+      "redshift": 2.22044604925031e-16,
+      "h": 0.6774,
+      "box": {
+        "side_cmpc_h": 205.0,
+        "side_cmpc": 302.62769412459403,
+        "volume_cmpc3": 27715709.85605198
+      },
+      "dm_particle_mass_msun": 69783936.6117641,
+      "fields": {
+        "Group_M_Crit200": {
+          "api_url": "https://www.tng-project.org/api/TNG300-1-Dark/files/groupcat-99/?Group=Group_M_Crit200",
+          "unit": "1e10 M_sun / h",
+          "count": 13008511,
+          "retained": false
+        },
+        "GroupLen": {
+          "api_url": "https://www.tng-project.org/api/TNG300-1-Dark/files/groupcat-99/?Group=GroupLen",
+          "unit": "count",
+          "count": 13008511,
+          "retained": false
+        }
+      },
+      "selection": {
+        "field": "GroupLen",
+        "operator": ">=",
+        "threshold": 500,
+        "scope": "z=0 FoF group catalogue",
+        "meaning": "dark-matter particle count in the FoF group"
+      },
+      "counts": {
+        "input_group_count": 13008511,
+        "selected_group_count": 1022665,
+        "rejected_group_count": 11985846,
+        "selected_finite_positive_mass_count": 1022411,
+        "final_group_count": 1022665
+      },
+      "output": {
+        "path": "/home/czkong/HMF/TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.0.hdf5",
+        "plot_glob": "/home/czkong/HMF/TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+        "datasets": [
+          "Group/Group_M_Crit200"
+        ],
+        "header_attributes": [
+          "Redshift"
+        ]
+      }
+    }
+  ],
+  "final_files_contain": [
+    "Group/Group_M_Crit200",
+    "Header.attrs[Redshift]"
+  ],
+  "final_files_do_not_contain": [
+    "Group/GroupLen"
+  ],
+  "temporary_fields_retained": false,
+  "plot_command": [
+    "/home/software/miniconda3/envs/Cha0s/bin/python",
+    "/home/czkong/GC-BH_Model/HMF/plot_TNG_HMF.py",
+    "--tng50",
+    "/home/czkong/HMF/TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+    "--tng100",
+    "/home/czkong/HMF/TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+    "--tng300",
+    "/home/czkong/HMF/TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5",
+    "--min-particles",
+    "500",
+    "--output",
+    "/home/czkong/HMF/tng50_tng100_tng300_hmf_z0"
+  ],
+  "plot_command_shell": "/home/software/miniconda3/envs/Cha0s/bin/python \\\n  /home/czkong/GC-BH_Model/HMF/plot_TNG_HMF.py \\\n  --tng50 \\\n  '/home/czkong/HMF/TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5' \\\n  --tng100 \\\n  '/home/czkong/HMF/TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5' \\\n  --tng300 \\\n  '/home/czkong/HMF/TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5' \\\n  --min-particles \\\n  500 \\\n  --output \\\n  /home/czkong/HMF/tng50_tng100_tng300_hmf_z0",
+  "plot_output": "/home/czkong/HMF/tng50_tng100_tng300_hmf_z0"
+}

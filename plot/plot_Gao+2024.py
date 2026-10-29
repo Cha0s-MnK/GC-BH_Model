@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-# Licensed under BSD-3-Clause License - see LICENSE
+"""
+Reproduce the maintained Gao+2024 figure subset from one modern run.
 
-"""Reproduce the maintained Gao+2024 figure subset from one modern run."""
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Gao+2024.py
+Author: Chuizheng Kong
+Date:   2026-10-23
+"""
+# Licensed under BSD-3-Clause License - see LICENSE
 
 from __future__ import annotations
 
@@ -1599,6 +1604,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     out_dir = args.out_dir.resolve()
+    # Skip before loading final-system observations and deposited profiles.
+    if float(load_run_metadata(out_dir).get("final_redshift", 0.0)) > 0.0:
+        print("Gao+2024 Figs. 02,03,06,07,08,10,11,16,17,18 skipped: this reproduction suite requires z=0 results.")
+        print("FIGURES_WRITTEN 0")
+        return
     gao_output = load_modern_output(out_dir, final_redshift=args.final_z)
     plot_dir = (args.plot_dir if args.plot_dir is not None else default_plot_dir(out_dir, "Gao+2024")).resolve()
 

@@ -1,20 +1,13 @@
 #!/usr/bin/env python3
-"""Plot the z-matched TNG50-Dark and TNG100-Dark halo mass functions.
+"""
+Plot z-matched TNG50/100/300-Dark M200c HMFs and a Tinker08 prediction.
 
-The script measures the differential HMF from IllustrisTNG group catalogues
-using Group_M_Crit200, then overlays a Tinker (2008) Lambda-CDM prediction
-computed with the IllustrisTNG cosmological parameters.
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/HMF/plot_TNG_HMF.py
+Author: Chuizheng Kong
+Date:   2026-10-27
 
-Examples
---------
-python plot_tng_hmf.py \
-    --tng50 '/data/TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5' \
-    --tng100 '/data/TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5' \
-    --output tng_hmf_z0
-
-`Group_M_Crit200` uses the native TNG mass unit, 1e10 Msun/h. The group
-catalogue header provides the redshift but not the box size or Hubble parameter,
-so the full-box TNG50 (35 cMpc/h) and TNG100 (75 cMpc/h) values are defaults.
+Group_M_Crit200 is in 1e10 Msun/h. Default box sides are 35, 75, and
+205 cMpc/h; default inputs are the compact dl4HMF.py catalogs.
 """
 
 from __future__ import annotations
@@ -26,6 +19,18 @@ from pathlib import Path
 from typing import Iterable
 
 import matplotlib.pyplot as plt
+plt.rcParams.update({"font.family": "Times New Roman",
+                     "font.size": 14,
+                     "axes.labelsize": 16,
+                     "axes.titlesize": 16,
+                     "xtick.labelsize": 12,
+                     "ytick.labelsize": 12,
+                     "legend.fontsize": 12,
+                     "mathtext.default": "regular",
+                     "xtick.direction": "in",
+                     "ytick.direction": "in",
+                     "text.usetex": True,
+                     "text.latex.preamble": r"\usepackage{amsmath} \usepackage{bm}"})
 import numpy as np
 from scipy.stats import chi2
 
@@ -41,6 +46,8 @@ TNG_COSMOLOGY = {
 TNG_H = TNG_COSMOLOGY["H0"] / 100.0
 TNG50_1_DARK_DM_PARTICLE_MASS_MSUN = 5.3843825e5
 TNG100_1_DARK_DM_PARTICLE_MASS_MSUN = 8.8565106e6
+Tng300DmParticleMassMsun = 6.97839366117641e7
+DefaultDataDir = Path("/home/czkong/GC-BH_Model/HMF")
 
 
 @dataclass(frozen=True)
@@ -54,11 +61,10 @@ class GroupCatalogue:
     h: float
     dm_particle_mass_msun: float | None
 
-
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Measure M200c HMFs from TNG50-Dark and TNG100-Dark group "
+            "Measure M200c HMFs from TNG50/100/300-Dark group "
             "catalogues and compare them with a Tinker08 prediction."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -66,21 +72,28 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--tng50",
         nargs="+",
-        required=True,
+        default=[str(DefaultDataDir / "TNG50-1-Dark/fof_subhalo_tab_099.*.hdf5")],
         metavar="PATH_OR_GLOB",
         help="TNG50-1-Dark group-catalogue file(s), or quoted glob pattern(s).",
     )
     parser.add_argument(
         "--tng100",
         nargs="+",
-        required=True,
+        default=[str(DefaultDataDir / "TNG100-1-Dark/fof_subhalo_tab_099.*.hdf5")],
         metavar="PATH_OR_GLOB",
         help="TNG100-1-Dark group-catalogue file(s), or quoted glob pattern(s).",
     )
     parser.add_argument(
+        "--tng300",
+        nargs="+",
+        default=[str(DefaultDataDir / "TNG300-1-Dark/fof_subhalo_tab_099.*.hdf5")],
+        metavar="PATH_OR_GLOB",
+        help="TNG300-1-Dark group-catalogue file(s), or quoted glob pattern(s).",
+    )
+    parser.add_argument(
         "--output",
-        default="tng_hmf",
-        help="Output path without a file extension.",
+        default=str(DefaultDataDir / "tng50_tng100_tng300_hmf_z0"),
+        help="PDF output path without a file extension.",
     )
     parser.add_argument(
         "--mass-field",
@@ -96,7 +109,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--mmax",
         type=float,
-        default=1.0e15,
+        default=5.0e15,
         help="Maximum halo mass shown and included in the binned HMF [Msun].",
     )
     parser.add_argument(
@@ -109,7 +122,7 @@ def parse_arguments() -> argparse.Namespace:
         "--redshift",
         type=float,
         default=None,
-        help="Redshift for the theory curve; default reads it from both catalogues.",
+        help="Redshift for the theory curve; default reads it from all three catalogs.",
     )
     parser.add_argument(
         "--hubble-param",
@@ -132,9 +145,16 @@ def parse_arguments() -> argparse.Namespace:
         help="TNG100 box side length [cMpc].",
     )
     parser.add_argument(
+        "--tng300-box-size-cmpc",
+        type=float,
+        default=205.0 / TNG_H,
+        metavar="CMPC",
+        help="TNG300 box side length [cMpc].",
+    )
+    parser.add_argument(
         "--min-particles",
         type=int,
-        default=300,
+        default=500,
         help=(
             "Particle count used only to mark conservative resolution limits. "
             "It does not discard catalogue entries."
@@ -161,14 +181,20 @@ def parse_arguments() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--tng300-dm-particle-mass",
+        type=float,
+        default=Tng300DmParticleMassMsun,
+        metavar="MSUN",
+        help="TNG300 DM-particle mass [Msun]; default is TNG300-1-Dark.",
+    )
+    parser.add_argument(
         "--no-resolution-lines",
         action="store_true",
         help="Do not draw particle-number resolution-limit lines.",
     )
     return parser.parse_args()
 
-
-def expand_paths(patterns: Iterable[str]) -> list[Path]:
+def expand_paths(*, patterns: Iterable[str]) -> list[Path]:
     """Resolve quoted glob patterns and ordinary paths into HDF5 files."""
 
     files: list[Path] = []
@@ -184,8 +210,8 @@ def expand_paths(patterns: Iterable[str]) -> list[Path]:
         )
     return unique_files
 
-
 def read_group_catalogue(
+    *,
     paths: Iterable[Path],
     label: str,
     mass_field: str,
@@ -251,16 +277,15 @@ def read_group_catalogue(
         dm_particle_mass_msun=dm_particle_mass_msun,
     )
 
-
-def make_log_mass_bins(mmin: float, mmax: float, dlogm: float) -> np.ndarray:
+def make_log_mass_bins(*, mmin: float, mmax: float, dlogm: float) -> np.ndarray:
     if not (mmin > 0.0 and mmax > mmin and dlogm > 0.0):
         raise ValueError("Require 0 < mmin < mmax and dlogm > 0.")
     logmin = np.log10(mmin)
     logmax = np.log10(mmax)
     return np.arange(logmin, logmax + 1.01 * dlogm, dlogm)
 
-
 def measure_differential_hmf(
+    *,
     catalogue: GroupCatalogue, log_mass_edges: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return bin centres, d n/d log10 M, and 68% Poisson bounds."""
@@ -283,8 +308,7 @@ def measure_differential_hmf(
     log_centres = 0.5 * (log_mass_edges[1:] + log_mass_edges[:-1])
     return log_centres, phi, phi_lo, phi_hi
 
-
-def tinker08_dndlog10m(masses_msun: np.ndarray, redshift: float, h: float) -> np.ndarray:
+def tinker08_dndlog10m(*, masses_msun: np.ndarray, redshift: float, h: float) -> np.ndarray:
     """Evaluate the Tinker08 M200c mass function in cMpc^-3 dex^-1.
 
     Colossus uses masses in Msun/h and returns dn/dlnM in h^3 Mpc^-3.
@@ -314,15 +338,15 @@ def tinker08_dndlog10m(masses_msun: np.ndarray, redshift: float, h: float) -> np
     )
     return np.asarray(dndlnm_h3_mpc3) * h**3 * np.log(10.0)
 
-
 def plot_catalogue_hmf(
+    *,
     ax: plt.Axes,
     catalogue: GroupCatalogue,
     log_mass_edges: np.ndarray,
     colour: str,
     marker: str,
 ) -> None:
-    logm, phi, phi_lo, phi_hi = measure_differential_hmf(catalogue, log_mass_edges)
+    logm, phi, phi_lo, phi_hi = measure_differential_hmf(catalogue=catalogue, log_mass_edges=log_mass_edges)
     valid = phi > 0.0
     log_phi = np.log10(phi[valid])
     log_phi_lo = np.log10(phi_lo[valid])
@@ -343,8 +367,8 @@ def plot_catalogue_hmf(
         zorder=3,
     )
 
-
 def add_resolution_limit(
+    *,
     ax: plt.Axes,
     catalogue: GroupCatalogue,
     min_particles: int,
@@ -362,84 +386,91 @@ def add_resolution_limit(
     if xmin <= log_limit_msun <= xmax:
         ax.axvline(log_limit_msun, color=colour, ls=":", lw=1.3, alpha=0.9)
 
-
-def resolve_redshift(catalogues: Iterable[GroupCatalogue], requested_redshift: float | None) -> float:
+def resolve_redshift(*, catalogues: Iterable[GroupCatalogue], requested_redshift: float | None) -> float:
     redshifts = np.array([catalogue.redshift for catalogue in catalogues])
     if requested_redshift is not None:
         if not np.allclose(redshifts, requested_redshift, rtol=0.0, atol=1.0e-5):
             raise ValueError(
                 "The supplied --redshift does not match the group-catalogue header. "
-                "Use two catalogues from the same snapshot."
+                "Use three catalogs from the same snapshot."
             )
         return requested_redshift
     if not np.allclose(redshifts, redshifts[0], rtol=0.0, atol=1.0e-5):
-        raise ValueError("TNG50 and TNG100 catalogues must come from the same redshift.")
+        raise ValueError("TNG50, TNG100, and TNG300 catalogs must come from the same redshift.")
     return float(redshifts[0])
 
 
-def main() -> None:
-    args = parse_arguments()
-    tng50 = read_group_catalogue(
-        expand_paths(args.tng50),
-        "TNG50-1-Dark",
-        args.mass_field,
-        args.hubble_param,
-        args.tng50_box_size_cmpc,
-        args.tng50_dm_particle_mass,
+args = parse_arguments()
+tng50 = read_group_catalogue(
+    paths=expand_paths(patterns=args.tng50),
+    label="TNG50-1-Dark",
+    mass_field=args.mass_field,
+    h=args.hubble_param,
+    box_size_cmpc=args.tng50_box_size_cmpc,
+    dm_particle_mass_override_msun=args.tng50_dm_particle_mass,
+)
+tng100 = read_group_catalogue(
+    paths=expand_paths(patterns=args.tng100),
+    label="TNG100-1-Dark",
+    mass_field=args.mass_field,
+    h=args.hubble_param,
+    box_size_cmpc=args.tng100_box_size_cmpc,
+    dm_particle_mass_override_msun=args.tng100_dm_particle_mass,
+)
+Tng300 = read_group_catalogue(
+    paths=expand_paths(patterns=args.tng300),
+    label="TNG300-1-Dark",
+    mass_field=args.mass_field,
+    h=args.hubble_param,
+    box_size_cmpc=args.tng300_box_size_cmpc,
+    dm_particle_mass_override_msun=args.tng300_dm_particle_mass,
+)
+redshift = resolve_redshift(catalogues=(tng50, tng100, Tng300), requested_redshift=args.redshift)
+if redshift > 2.5:
+    print(
+        "Warning: Tinker08 is being evaluated beyond its z <= 2.5 calibration "
+        "range; treat the theoretical line as an extrapolation."
     )
-    tng100 = read_group_catalogue(
-        expand_paths(args.tng100),
-        "TNG100-1-Dark",
-        args.mass_field,
-        args.hubble_param,
-        args.tng100_box_size_cmpc,
-        args.tng100_dm_particle_mass,
-    )
-    redshift = resolve_redshift((tng50, tng100), args.redshift)
-    if redshift > 2.5:
-        print(
-            "Warning: Tinker08 is being evaluated beyond its z <= 2.5 calibration "
-            "range; treat the theoretical line as an extrapolation."
-        )
-    if not np.isclose(tng50.h, tng100.h, rtol=0.0, atol=1.0e-8):
-        raise ValueError("TNG50 and TNG100 catalogues have different Hubble parameters.")
+if not np.allclose([tng50.h, tng100.h, Tng300.h], tng50.h, rtol=0.0, atol=1.0e-8):
+    raise ValueError("TNG50, TNG100, and TNG300 catalogs have different Hubble parameters.")
 
-    log_mass_edges = make_log_mass_bins(args.mmin, args.mmax, args.dlogm)
-    theory_masses = np.logspace(np.log10(args.mmin), np.log10(args.mmax), 500)
-    theory_phi = tinker08_dndlog10m(theory_masses, redshift, tng50.h)
+log_mass_edges = make_log_mass_bins(mmin=args.mmin, mmax=args.mmax, dlogm=args.dlogm)
+theory_masses = np.logspace(np.log10(args.mmin), np.log10(args.mmax), 500)
+theory_phi = tinker08_dndlog10m(masses_msun=theory_masses, redshift=redshift, h=tng50.h)
 
-    fig, ax = plt.subplots(figsize=(7.2, 5.3), constrained_layout=True)
-    ax.set_xlim(np.log10(args.mmin), np.log10(args.mmax))
-    ax.plot(
-        np.log10(theory_masses),
-        np.log10(theory_phi),
-        color="black",
-        lw=2.0,
-        label=rf"Tinker08 $\Lambda$CDM ($z={redshift:.3g}$)",
-        zorder=2,
-    )
-    plot_catalogue_hmf(ax, tng50, log_mass_edges, "#2171b5", "o")
-    plot_catalogue_hmf(ax, tng100, log_mass_edges, "#cb181d", "s")
+fig, ax = plt.subplots(figsize=(7.2, 5.3), constrained_layout=True)
+ax.set_xlim(np.log10(args.mmin), np.log10(args.mmax))
+ax.set_ylim(-8.0, 1.0)
+# Shade the requested mass ranges in the log10 mass coordinate, behind the data.
+ax.axvspan(11.0, 13.0, color="#2171b5", alpha=0.12, lw=0, zorder=0)
+ax.axvspan(13.0, 14.0, color="#cb181d", alpha=0.12, lw=0, zorder=0)
+ax.axvspan(14.0, np.log10(5.0e15), color="#238b45", alpha=0.12, lw=0, zorder=0)
+ax.plot(
+    np.log10(theory_masses),
+    np.log10(theory_phi),
+    color="black",
+    lw=2.0,
+    label=rf"Tinker08 $\Lambda$CDM ($z={redshift:.3g}$)",
+    zorder=2,
+)
+plot_catalogue_hmf(ax=ax, catalogue=tng50, log_mass_edges=log_mass_edges, colour="#2171b5", marker="o")
+plot_catalogue_hmf(ax=ax, catalogue=tng100, log_mass_edges=log_mass_edges, colour="#cb181d", marker="s")
+plot_catalogue_hmf(ax=ax, catalogue=Tng300, log_mass_edges=log_mass_edges, colour="#238b45", marker="^")
 
-    if not args.no_resolution_lines:
-        add_resolution_limit(ax, tng50, args.min_particles, "#2171b5")
-        add_resolution_limit(ax, tng100, args.min_particles, "#cb181d")
+if not args.no_resolution_lines:
+    add_resolution_limit(ax=ax, catalogue=tng50, min_particles=args.min_particles, colour="#2171b5")
+    add_resolution_limit(ax=ax, catalogue=tng100, min_particles=args.min_particles, colour="#cb181d")
+    add_resolution_limit(ax=ax, catalogue=Tng300, min_particles=args.min_particles, colour="#238b45")
 
-    ax.set_xlabel(r"$\log_{10}(M_{200\mathrm{c}}/M_\odot)$")
-    ax.set_ylabel(
-        r"$\log_{10}\!\left[\frac{\mathrm{d}n}{\mathrm{d}\log_{10}M_{200\mathrm{c}}}"
-        r"\,/\,(\mathrm{cMpc}^{-3}\,\mathrm{dex}^{-1})\right]$"
-    )
-    ax.grid(True, alpha=0.22, linestyle=":", which="major")
-    ax.legend(frameon=False, loc="best")
+ax.set_xlabel(r"$\log_{10}(M_{200\mathrm{c}}/M_\odot)$")
+ax.set_ylabel(
+    r"$\log_{10}\!\left[\frac{\mathrm{d}n}{\mathrm{d}\log_{10}M_{200\mathrm{c}}}"
+    r"\,/\,(\mathrm{cMpc}^{-3}\,\mathrm{dex}^{-1})\right]$"
+)
+ax.grid(True, alpha=0.22, linestyle=":", which="major")
+ax.legend(frameon=False, loc="best")
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output.with_suffix(".pdf"), dpi=300, bbox_inches="tight")
-    fig.savefig(output.with_suffix(".png"), dpi=300, bbox_inches="tight")
-    print(f"Saved {output.with_suffix('.pdf')}")
-    print(f"Saved {output.with_suffix('.png')}")
-
-
-if __name__ == "__main__":
-    main()
+output = Path(args.output)
+output.parent.mkdir(parents=True, exist_ok=True)
+fig.savefig(output.with_suffix(".pdf"), dpi=300, bbox_inches="tight", pad_inches=0.25)
+print(f"Saved {output.with_suffix('.pdf')}")
