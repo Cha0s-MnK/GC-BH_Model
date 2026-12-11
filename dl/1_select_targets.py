@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""Select full-box TNG50 and TNG100 dark-matter target haloes."""
+"""
+Select legacy full-box TNG50 and TNG100 targets by virial halo mass.
 
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/dl/1_select_targets.py
+Author: Chuizheng Kong
+Date:   2026-10-30
+"""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +18,7 @@ import numpy as np
 import _common
 
 
-MASS_FIELD = "Group_M_Mean200"
+MASS_FIELD = "Group_M_TopHat200"
 FIRST_SUB_FIELD = "GroupFirstSub"
 TNG50_TARGET_MIN_MASS_MSUN = 1.0e10
 TNG50_TARGET_MAX_MASS_MSUN = 1.0e13
@@ -180,12 +185,12 @@ def select_records(suite_tables: dict[str, dict[str, object]]) -> list[dict[str,
                 & (mass_msun <= TNG50_TARGET_MAX_MASS_MSUN)
             )
             label = TNG50_FULL_BOX_LABEL
-            selection_rule = "full_box_Group_M_Mean200_gt_1e10_msun_and_le_1e13_msun"
+            selection_rule = "full_box_Group_M_TopHat200_gt_1e10_msun_and_le_1e13_msun"
             threshold = TNG50_TARGET_MIN_MASS_MSUN
         else:
             selection_mask = mass_msun > TNG100_TARGET_MIN_MASS_MSUN
             label = TNG100_FULL_BOX_LABEL
-            selection_rule = "full_box_Group_M_Mean200_gt_1e13_msun"
+            selection_rule = "full_box_Group_M_TopHat200_gt_1e13_msun"
             threshold = TNG100_TARGET_MIN_MASS_MSUN
 
         indices = np.flatnonzero(selection_mask)
@@ -369,14 +374,14 @@ def write_selection_outputs(
             "h": _common.TNG_H,
             "target_mass_rules": {
                 "tng50_1_dark": {
-                    "selection_rule": "full_box_Group_M_Mean200_gt_1e10_msun_and_le_1e13_msun",
+                    "selection_rule": "full_box_Group_M_TopHat200_gt_1e10_msun_and_le_1e13_msun",
                     "lower_msun": TNG50_TARGET_MIN_MASS_MSUN,
                     "lower_inclusive": False,
                     "upper_msun": TNG50_TARGET_MAX_MASS_MSUN,
                     "upper_inclusive": True,
                 },
                 "tng100_1_dark": {
-                    "selection_rule": "full_box_Group_M_Mean200_gt_1e13_msun",
+                    "selection_rule": "full_box_Group_M_TopHat200_gt_1e13_msun",
                     "lower_msun": TNG100_TARGET_MIN_MASS_MSUN,
                     "lower_inclusive": False,
                     "upper_msun": None,
@@ -407,52 +412,47 @@ def write_selection_outputs(
     _common.write_json(_common.TARGETS_JSON, payload)
 
 
-def main() -> None:
-    args = parse_args()
-    _common.configure_data_dir(args.data_dir)
-    _common.ensure_dirs()
+args = parse_args()
+_common.configure_data_dir(args.data_dir)
+_common.ensure_dirs()
 
-    required_sim_keys = ("tng50_1_dark", "tng100_1_dark")
-    session = _common.build_session()
-    try:
-        simulations_payload = _common.request_json(session, _common.BASE_URL)
-        sims_by_name = {item["name"]: item for item in simulations_payload["simulations"]}
-        suite_tables = {
-            sim_key: load_suite_catalog(
-                session,
-                sim_key,
-                overwrite=args.overwrite_groupcat_cache,
-                sims_by_name=sims_by_name,
-            )
-            for sim_key in required_sim_keys
-        }
-    finally:
-        session.close()
-
-    records = select_records(suite_tables)
-    write_selection_outputs(records, suite_tables)
-
-    selected_masses = [float(row["mass_msun"]) for row in records]
-    print(f"Saved target manifest -> {_common.TARGET_MANIFEST_CSV}")
-    print(f"Saved target metadata -> {_common.TARGETS_JSON}")
-    print(
-        "TNG50 full box: Group_M_Mean200 > 1e10 Msun and "
-        "Group_M_Mean200 <= 1e13 Msun, selected="
-        f"{sum(row['simulation_key'] == 'tng50_1_dark' for row in records)}"
-    )
-    print(
-        "TNG100 full box: Group_M_Mean200 > 1e13 Msun, selected="
-        f"{sum(row['simulation_key'] == 'tng100_1_dark' for row in records)}"
-    )
-    print(f"Selected halos: {len(records)}")
-    if selected_masses:
-        print(
-            "Selected mass range [Msun]: "
-            f"{min(selected_masses):.6e} - {max(selected_masses):.6e}"
+required_sim_keys = ("tng50_1_dark", "tng100_1_dark")
+session = _common.build_session()
+try:
+    simulations_payload = _common.request_json(session, _common.BASE_URL)
+    sims_by_name = {item["name"]: item for item in simulations_payload["simulations"]}
+    suite_tables = {
+        sim_key: load_suite_catalog(
+            session,
+            sim_key,
+            overwrite=args.overwrite_groupcat_cache,
+            sims_by_name=sims_by_name,
         )
-    else:
-        print("Selected mass range: no halos selected")
+        for sim_key in required_sim_keys
+    }
+finally:
+    session.close()
 
+records = select_records(suite_tables)
+write_selection_outputs(records, suite_tables)
 
-if __name__ == "__main__":
-    main()
+selected_masses = [float(row["mass_msun"]) for row in records]
+print(f"Saved target manifest -> {_common.TARGET_MANIFEST_CSV}")
+print(f"Saved target metadata -> {_common.TARGETS_JSON}")
+print(
+    "TNG50 full box: Group_M_TopHat200 > 1e10 Msun and "
+    "Group_M_TopHat200 <= 1e13 Msun, selected="
+    f"{sum(row['simulation_key'] == 'tng50_1_dark' for row in records)}"
+)
+print(
+    "TNG100 full box: Group_M_TopHat200 > 1e13 Msun, selected="
+    f"{sum(row['simulation_key'] == 'tng100_1_dark' for row in records)}"
+)
+print(f"Selected halos: {len(records)}")
+if selected_masses:
+    print(
+        "Selected mass range [Msun]: "
+        f"{min(selected_masses):.6e} - {max(selected_masses):.6e}"
+    )
+else:
+    print("Selected mass range: no halos selected")

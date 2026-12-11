@@ -17,7 +17,7 @@ flow is:
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/main.py
 Author: Chuizheng Kong
-Date:   2026-10-23
+Date:   2026-11-26
 """
 
 import argparse
@@ -93,6 +93,10 @@ def _build_arg_parser():
             "(default: Rantala+2026)"
         ),
     )
+    parser.add_argument("--f_h", dest="FHMode", choices=("const", "time", "scale"), default="const",
+                        help=("birth cluster size: const uses f_h=0.125; time is linear in cosmic age; "
+                              "scale uses (1+min(z_birth,10))^(-ln(8)/ln(11)); "
+                              "time and scale use f_h=0.125 at z_birth>=10 and f_h=1 at z_birth=0"))
     parser.add_argument("--run-all", type=int, default=1, help="run all halos if 1, otherwise use the halo count and mass window below")
     parser.add_argument("--log-mh-min", type=float, default=11.5, help="minimum descendant z=0 host halo log mass for selection")
     parser.add_argument("--log-mh-max", type=float, default=12.5, help="maximum descendant z=0 host halo log mass for selection")
@@ -198,9 +202,30 @@ class GC :
         self.local_rGalaxy = radius
 
 
-def seed_imbh_properties(cluster_mass, metallicity, fit=DEFAULT_IMBH_FIT):
+# Use the same cosmic-age conversion as formation and evolution, in Gyr.
+# Reference epochs are evaluated once per formation process, only for time mode.
+if args.FHMode == "time":
+    FHTime0Gyr = Redshift2CosmicAge(z=0.0, time_unit="Gyr")
+    FHTime10Gyr = Redshift2CosmicAge(z=10.0, time_unit="Gyr")
+
+def seed_imbh_properties(*, cluster_mass, metallicity, BirthRedshift, fit=DEFAULT_IMBH_FIT):
     Z = 10.0**metallicity
-    estimate = estimate_for_gc(cluster_mass, Z, fit=fit)
+    BirthRedshift = check_finite_non_negative(BirthRedshift, name="Cluster birth redshift")
+    # This is a birth condition, independent of later structural evolution.
+    if args.FHMode == "const":
+        FHFactor = 0.125
+    elif args.FHMode == "time":
+        FHFactor = 0.125 if BirthRedshift >= 10.0 else 0.125 + 0.875 * (
+            (Redshift2CosmicAge(z=BirthRedshift, time_unit="Gyr") - FHTime10Gyr)
+            / (FHTime0Gyr - FHTime10Gyr)
+        )
+    elif args.FHMode == "scale":
+        FHFactor = 0.125 if BirthRedshift >= 10.0 else (
+            (1.0 + BirthRedshift) ** (-np.log(8.0) / np.log(11.0))
+        )
+    else:
+        raise ValueError(f"Unknown birth cluster size mode: {args.FHMode!r}")
+    estimate = estimate_for_gc(Mcl=cluster_mass, Z=Z, fit=fit, FHFactor=FHFactor)
     gc_radius_pc = float(estimate["r_h_pc"])
     sigma_h_msun_pc2 = float(estimate["sigma_h_msun_pc2"])
     imbh_mass_msun = float(estimate["imbh_mass_msun"])
@@ -380,7 +405,8 @@ def clusterFormation(Mg, halomass, redshift, metallicity, SM, is_mpb, hid, jj, b
 
     def make_cluster(mass):
         cluster_metallicity = metallicity + np.random.normal(0, 0.2)
-        gc_radius_pc, sigma_h_msun_pc2, imbh_mass_msun = seed_imbh_properties(mass, cluster_metallicity, fit=fit)
+        gc_radius_pc, sigma_h_msun_pc2, imbh_mass_msun = seed_imbh_properties(
+            cluster_mass=mass, metallicity=cluster_metallicity, BirthRedshift=redshift, fit=fit)
         return GC(
             mass,
             halomass,
@@ -407,7 +433,8 @@ def clusterFormation(Mg, halomass, redshift, metallicity, SM, is_mpb, hid, jj, b
             return gc_list
     else:
         maxGC_metallicity = metallicity + np.random.normal(0, 0.2)
-        gc_radius_pc, sigma_h_msun_pc2, imbh_mass_msun = seed_imbh_properties(Mmax, maxGC_metallicity, fit=fit)
+        gc_radius_pc, sigma_h_msun_pc2, imbh_mass_msun = seed_imbh_properties(
+            cluster_mass=Mmax, metallicity=maxGC_metallicity, BirthRedshift=redshift, fit=fit)
         gc_list.append(GC(
             Mmax,
             halomass,

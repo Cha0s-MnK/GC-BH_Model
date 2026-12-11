@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """
-Download minimal z=0 TNG50/100/300-Dark M200c data for the HMF plot.
+Download minimal z=0 TNG50/100/300-Dark virial-mass data for the HMF plot.
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/HMF/dl4HMF.py
 Author: Chuizheng Kong
-Date:   2026-10-27
+Date:   2026-10-30
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shlex
 import subprocess
@@ -31,11 +30,11 @@ from urllib3.util.retry import Retry
 
 API_BASE_URL = "https://www.tng-project.org/api/"
 TNG_API_ENV = "TNG_API_KEY"
-DEFAULT_DATA_DIR = Path("/home/czkong/HMF")
+DEFAULT_DATA_DIR = Path(__file__).resolve().parent
 TNG_H = 0.6774
 SNAPSHOT = 99
 REDSHIFT_TOLERANCE = 1.0e-5
-MASS_FIELD = "Group_M_Crit200"
+MASS_FIELD = "Group_M_TopHat200"
 GROUP_LEN_FIELD = "GroupLen"
 MIN_GROUP_LEN = 500
 SCHEMA_VERSION = 1
@@ -77,7 +76,7 @@ class ProductError(RuntimeError):
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Download z=0 TNG50/TNG100/TNG300 Group_M_Crit200 and GroupLen fields, "
+            "Download z=0 TNG50/TNG100/TNG300 Group_M_TopHat200 and GroupLen fields, "
             "apply GroupLen >= 500, and write plot-compatible HDF5 files."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -88,7 +87,7 @@ def parse_arguments() -> argparse.Namespace:
         dest="data_dir",
         default=str(DEFAULT_DATA_DIR),
         help=(
-            "Absolute directory for compact mass catalogues and the manifest; "
+            "Absolute directory for compact mass catalogs; "
             "downloaded fields are temporary."
         ),
     )
@@ -155,15 +154,8 @@ def request_json(*, session: requests.Session, url: str) -> Any:
     raise RuntimeError(f"TNG API request failed after {API_RETRIES} attempts: {url}") from last_error
 
 def simulation_paths(*, data_dir: Path, spec: SimulationSpec) -> dict[str, Path]:
-    output = (
-        data_dir
-        / spec.name
-        / "output"
-        / f"groups_{SNAPSHOT:03d}"
-        / f"fof_subhalo_tab_{SNAPSHOT:03d}.0.hdf5"
-    )
     return {
-        "output": output,
+        "output": data_dir / spec.name / f"fof_subhalo_tab_{SNAPSHOT:03d}.0.hdf5",
     }
 
 def ensure_directories(*, data_dir: Path) -> None:
@@ -543,26 +535,6 @@ def write_final_file(
         remove_path(path=temporary)
         raise
 
-def write_json_atomic(*, path: Path, payload: dict[str, Any]) -> None:
-    temporary = path.with_suffix(path.suffix + ".part")
-    remove_path(path=temporary)
-    try:
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
-        temporary.replace(path)
-    except Exception:
-        remove_path(path=temporary)
-        raise
-
-def box_metadata(*, spec: SimulationSpec) -> dict[str, float]:
-    side_cmpc = spec.box_side_cmpc_h / TNG_H
-    return {
-        "side_cmpc_h": spec.box_side_cmpc_h,
-        "side_cmpc": side_cmpc,
-        "volume_cmpc3": side_cmpc**3,
-    }
-
 def shell_command_text(*, command: list[str]) -> str:
     return (" " + chr(92) + "\n  ").join(shlex.quote(item) for item in command)
 
@@ -592,7 +564,6 @@ try:
         raise ProductError("TNG50, TNG100, and TNG300 snapshot-99 redshifts differ.")
     redshift = float(redshifts[0])
 
-    records: list[dict[str, Any]] = []
     for spec in SIMULATIONS:
         paths = simulation_paths(data_dir=data_dir, spec=spec)
         output_path = paths["output"]
@@ -606,7 +577,7 @@ try:
             if not 0 < counts["selected_group_count"] <= counts["input_group_count"]:
                 raise ProductError(f"{output_path}: invalid selection counts.")
             counts["rejected_group_count"] = counts["input_group_count"] - counts["selected_group_count"]
-            final_counts = validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
+            validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
             print(f"Reusing validated catalog: {output_path}")
         else:
             # Process one run at a time; remove raw fields on success or failure.
@@ -631,40 +602,7 @@ try:
                 masses_native, group_lengths = load_mass_and_group_length(mass_path=mass_path, group_len_path=group_len_path)
                 selected_masses, counts = select_resolved_masses(masses_native=masses_native, group_lengths=group_lengths)
                 write_final_file(path=output_path, spec=spec, redshift=redshift, selected_masses=selected_masses, counts=counts)
-                final_counts = validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
-        records.append(
-            {
-                "simulation": spec.name,
-                "snapshot": SNAPSHOT,
-                "redshift": redshift,
-                "h": TNG_H,
-                "box": box_metadata(spec=spec),
-                "dm_particle_mass_msun": spec.dm_particle_mass_msun,
-                "fields": {
-                    FieldName: {
-                        "api_url": field_api_url(spec=spec, field=FieldName),
-                        "unit": "1e10 M_sun / h" if FieldName == MASS_FIELD else "count",
-                        "count": counts["input_group_count"],
-                        "retained": False,
-                    }
-                    for FieldName in (MASS_FIELD, GROUP_LEN_FIELD)
-                },
-                "selection": {
-                    "field": GROUP_LEN_FIELD,
-                    "operator": ">=",
-                    "threshold": MIN_GROUP_LEN,
-                    "scope": "z=0 FoF group catalogue",
-                    "meaning": "dark-matter particle count in the FoF group",
-                },
-                "counts": {**counts, **final_counts},
-                "output": {
-                    "path": str(output_path.resolve()),
-                    "plot_glob": str(output_path.parent / "fof_subhalo_tab_099.*.hdf5"),
-                    "datasets": [f"Group/{MASS_FIELD}"],
-                    "header_attributes": ["Redshift"],
-                },
-            }
-        )
+                validate_final_file(path=output_path, spec=spec, redshift=redshift, expected_counts=counts)
         print(
             f"{spec.name}: {counts['input_group_count']} input groups, "
             f"{counts['selected_group_count']} with {GROUP_LEN_FIELD} >= "
@@ -675,53 +613,20 @@ finally:
     session.close()
 
 data_dir = data_dir.resolve()
-plot_output = data_dir / "tng50_tng100_tng300_hmf_z0"
+plot_output = data_dir / "HMF_virial"
 plot_command = [
     sys.executable,
     str(Path(__file__).with_name("plot_TNG_HMF.py")),
     "--tng50",
-    str(data_dir / "TNG50-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    str(data_dir / "TNG50-1-Dark/fof_subhalo_tab_099.*.hdf5"),
     "--tng100",
-    str(data_dir / "TNG100-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    str(data_dir / "TNG100-1-Dark/fof_subhalo_tab_099.*.hdf5"),
     "--tng300",
-    str(data_dir / "TNG300-1-Dark/output/groups_099/fof_subhalo_tab_099.*.hdf5"),
+    str(data_dir / "TNG300-1-Dark/fof_subhalo_tab_099.*.hdf5"),
     "--min-particles",
     str(MIN_GROUP_LEN),
     "--output",
     str(plot_output),
 ]
-manifest = {
-    "schema_version": SCHEMA_VERSION,
-    "product": "z=0 TNG HMF filtered by GroupLen >= 500",
-    "snapshot": SNAPSHOT,
-    "redshift": records[0]["redshift"],
-    "h": TNG_H,
-    "mass_field": MASS_FIELD,
-    "mass_field_unit": "1e10 M_sun / h",
-    "mass_conversion_to_msun": "Group_M_Crit200 * 1e10 / h",
-    "group_len_field": GROUP_LEN_FIELD,
-    "group_len_unit": "count",
-    "selection": {
-        "field": GROUP_LEN_FIELD,
-        "operator": ">=",
-        "threshold": MIN_GROUP_LEN,
-        "applies_to": [spec.name for spec in SIMULATIONS],
-        "scope": "z=0 FoF group catalogue",
-        "meaning": "dark-matter particle count in the FoF group",
-    },
-    "full_box_volumes": {
-        spec.name: box_metadata(spec=spec) for spec in SIMULATIONS
-    },
-    "simulations": records,
-    "final_files_contain": [f"Group/{MASS_FIELD}", "Header.attrs[Redshift]"],
-    "final_files_do_not_contain": [f"Group/{GROUP_LEN_FIELD}"],
-    "temporary_fields_retained": False,
-    "plot_command": plot_command,
-    "plot_command_shell": shell_command_text(command=plot_command),
-    "plot_output": str(plot_output.resolve()),
-}
-manifest_path = data_dir / "dl4HMF_manifest.json"
-write_json_atomic(path=manifest_path, payload=manifest)
-print(f"Saved manifest: {manifest_path}")
 print("Run the plotter with:")
 print(shell_command_text(command=plot_command))

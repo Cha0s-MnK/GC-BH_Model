@@ -4,7 +4,7 @@ Shared GC and BH model configuration and physical helpers.
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/config.py
 Author: Chuizheng Kong
-Date:   2026-10-16
+Date:   2026-11-25
 """
 
 # ===================== #
@@ -72,7 +72,7 @@ t_Lambda_Gyr  = 2.0 / (3.0 * H0 * math.sqrt(Omega_Lambda0)) * Mpc / 1.0e3 / Gyr
 MIN_RAD_PC = 1.0 # inner aperture/bin edge
 NSC_RAD_PC = 6.0 # public stellar NSC aperture
 Eddington_varepsilon = 0.1 # Eddington radiative efficiency
-AccretionDurationMyr = 50.0 # default episodic fueling duration [Myr]
+AccretionTimeDefault = 0.01 # <=1: halo dynamical-time fraction; >1: fixed duration in Myr
 Eddington_time_Gyr = Eddington_varepsilon * sigma_T * c / (4.0 * PI * G * m_p * (1.0 - Eddington_varepsilon)) / Gyr # Eddington time [Gyr]
 M_BH_warning = 1.0e12 # BH mass threshold for warnings about excessive Eddington growth [Msun]
 STD_DPI = 512
@@ -205,9 +205,16 @@ def ActiveAccretionTime(*, StartGyr, EndGyr, AccretionEpisodes):
             CursorGyr = RightGyr
     return ActiveGyr
 
-def BuildAccretionEpisodes(*, TreeRows, BranchId, P3, FinalTimeGyr, DurationMyr=AccretionDurationMyr):
-    """Apply the GC formation criterion to every retained halo-growth event."""
-    DurationMyr = check_finite_positive(DurationMyr, name="Accretion episode duration [Myr]")
+def HaloDynamicalTimeYr(*, Mhalo: float, z: float) -> float:
+    """Return the halo virial crossing time Rvir/Vvir in Julian years."""
+    Rvir = Rv(Mhalo=Mhalo, z=z) # kpc; Rv validates mass and redshift
+    Vvir = math.sqrt(G_kpc * Mhalo / Rvir) # km/s
+    # Convert kpc to meters and km/s to m/s, then seconds to Julian years.
+    return check_finite_positive(Rvir * kpc / (Vvir * 1.0e3 * yr), name="Halo dynamical time [yr]")
+
+def BuildAccretionEpisodes(*, TreeRows, BranchId, P3, FinalTimeGyr, AccretionTime=AccretionTimeDefault):
+    """Apply the GC formation criterion with fractional or fixed-Myr durations."""
+    AccretionTime = check_finite_positive(AccretionTime, name="Accretion time (<=1: dynamical fraction; >1: Myr)")
     P3 = check_finite(P3, name="GC growth threshold p3 [Gyr^-1]")
     FinalTimeGyr = check_finite_non_negative(FinalTimeGyr, name="Branch final time [Gyr]")
     # Preserve integer IDs; first-match lookup follows src/main.py.
@@ -229,11 +236,16 @@ def BuildAccretionEpisodes(*, TreeRows, BranchId, P3, FinalTimeGyr, DurationMyr=
             raise ValueError("Episode trigger requires a positive progenitor time interval.")
         GrowthRate = (10.0 ** float(Row[0]) / 10.0 ** float(FirstProgenitor[0]) - 1.0) / DeltaTimeGyr
         if GrowthRate > P3:
-            Episodes.append((EventTimeGyr, min(EventTimeGyr + DurationMyr / 1.0e3, FinalTimeGyr)))
+            # Exactly 1 is a full dynamical time; larger values are fixed Myr.
+            DurationGyr = (
+                AccretionTime * HaloDynamicalTimeYr(Mhalo=10.0 ** float(Row[0]), z=float(Row[5])) / 1.0e9
+                if AccretionTime <= 1.0 else AccretionTime / 1.0e3
+            )
+            Episodes.append((EventTimeGyr, min(EventTimeGyr + DurationGyr, FinalTimeGyr)))
     MergedEpisodes = []
     for EpisodeStart, EpisodeEnd in sorted(set(Episodes)):
         if MergedEpisodes and (EpisodeStart <= MergedEpisodes[-1][1] or math.isclose(EpisodeStart, MergedEpisodes[-1][1], rel_tol=0.0, abs_tol=1.0e-12)):
-            # Every eligible growth event resets the selected episode clock; ratios do not add.
+            # Keep the union of trigger-local windows; Eddington ratios do not add.
             MergedEpisodes[-1] = (MergedEpisodes[-1][0], max(MergedEpisodes[-1][1], EpisodeEnd))
         else:
             MergedEpisodes.append((EpisodeStart, EpisodeEnd))
@@ -718,7 +730,7 @@ def imbh_mass_from_cluster_mass(Mcl: float, fit: str) -> float:
     Mimbh = 10.0**log_Mimbh
     return check_finite_positive(Mimbh, name="Vergara IMBH mass Mimbh in M☉")
 
-def estimate_for_gc(Mcl: float, Z: float, fit: str = DEFAULT_IMBH_FIT) -> dict:
+def estimate_for_gc(*, Mcl: float, Z: float, fit: str = DEFAULT_IMBH_FIT, FHFactor: float = 0.125) -> dict:
     """Full GC-level IMBH estimate.
 
     Parameters
@@ -729,6 +741,8 @@ def estimate_for_gc(Mcl: float, Z: float, fit: str = DEFAULT_IMBH_FIT) -> dict:
         Metallicity ratio Z/Zsun.
     fit : str, optional
         Formation-time IMBH mass prescription.  The default is Rantala+2026.
+    FHFactor : float, optional
+        Birth half-mass-radius normalization; the existing default is 0.125.
 
     Returns
     -------
@@ -739,7 +753,7 @@ def estimate_for_gc(Mcl: float, Z: float, fit: str = DEFAULT_IMBH_FIT) -> dict:
     Z   = check_finite_positive(Z, name="Metallicity Z in Z☉")
     fit = validate_imbh_fit(fit)
 
-    r_h     = initMRRofSCs(Mcl=Mcl, f_h=0.125)
+    r_h     = initMRRofSCs(Mcl=Mcl, f_h=check_finite_positive(FHFactor, name="Birth radius factor f_h"))
     Sigma_h = calcSigma_h(Mcl=Mcl, r_h=r_h)
     if fit == IMBH_FIT_RANTALA:
         Mimbh = imbh_mass_from_sigma_metallicity(sigma_h_msun_pc2=Sigma_h, z_ratio=Z)
@@ -752,3 +766,19 @@ def estimate_for_gc(Mcl: float, Z: float, fit: str = DEFAULT_IMBH_FIT) -> dict:
         "Z": Z,
         "imbh_mass_msun": Mimbh,
     }
+
+def ValidateGCStructureModes(*, RHMode: str, DisruptMode: str) -> None:
+    """Validate the shared CLI/API modes before any output or worker work."""
+    if RHMode not in ("none", "evo"):
+        raise ValueError("RHMode must be none or evo.")
+    if DisruptMode not in ("rho_h", "Jacobi"):
+        raise ValueError("DisruptMode must be rho_h or Jacobi.")
+    if DisruptMode == "Jacobi" and RHMode != "evo":
+        raise ValueError("--disrupt Jacobi requires --r_h evo.")
+
+def GCStructureHeader(*, Header: str, RHMode: str, Columns: str) -> str:
+    """Append optional structural columns without changing legacy headers."""
+    if RHMode == "none":
+        return Header
+    First, Separator, Rest = Header.partition("\n")
+    return First + " " + Columns + Separator + Rest

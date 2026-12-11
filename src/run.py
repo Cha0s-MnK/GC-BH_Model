@@ -15,7 +15,7 @@ The script performs three major steps:
 
 Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py
 Author: Chuizheng Kong
-Date:   2026-10-23
+Date:   2026-12-10
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import warnings
 from pathlib import Path
 from typing import Dict, List, Sequence
@@ -47,7 +48,7 @@ MAIN_SPATIAL_PATH = SRC_DIR / "main.py"
 EVO_PATH = SRC_DIR / "evo.py"
 PLOT_CHOKSI2018_PATH = PROJECT_ROOT / "plot" / "plot_Choksi+2018.py"
 PLOT_KONG_LI2026A_PATH = PROJECT_ROOT / "plot" / "plot_Kong&Li2026a.py"
-PLOT_KONG_LI2026B_PATH = PROJECT_ROOT / "plot" / "plot_Kong&Li2026b.py"
+PLOT_KONG_LI2026B_PATH = PROJECT_ROOT / "plot" / "plot_Kong+2027b.py"
 PLOT_GAO2024_PATH = PROJECT_ROOT / "plot" / "plot_Gao+2024.py"
 DATA_DIR = PROJECT_ROOT / "data"
 if not DATA_DIR.is_dir():
@@ -75,6 +76,7 @@ if str(SRC_DIR) not in sys.path:
 
 from evo import (  # noqa: E402
     DEPOS_HEADER,
+    FINAL_GC_HEADER as EVOLUTION_FINAL_GC_HEADER,
     STAT_ALIVE,
     STAT_DISRUPT,
     STAT_SUNK_BH,
@@ -82,6 +84,8 @@ from evo import (  # noqa: E402
     STAT_WANDER,
     evolve_single_halo,
     read_haloevo_mpb,
+    BuildFrozenGalaxyProfile,
+    TidalReleaseRadiusKpc,
 )
 from config import *  # noqa: E402
 
@@ -121,7 +125,7 @@ EXTENDED_GCINI_FMT = [
     "%.10e",  # logMh_context
     "%.10e",  # logMstar_context
     "%.10e",  # logMgas_context
-    "%.10e",  # log10 current GC mass
+    "%.17e",  # log10 current GC mass; preserve the binary64 value
     "%.10e",  # current redshift
     "%.10e",  # initial GC mass
     "%.10e",  # initial redshift
@@ -130,7 +134,7 @@ EXTENDED_GCINI_FMT = [
     "%.10e",  # GC radius
     "%.10e",  # surface density
     "%.10e",  # initial IMBH mass
-    "%.10e",  # current IMBH mass
+    "%.17e",  # current IMBH mass; preserve the binary64 value
     "%d",     # global_index
     "%.10e",  # deposit channel 0
     "%.10e",  # deposit channel 1
@@ -230,7 +234,7 @@ class DepositSample:
 @dataclass(frozen=True)
 class SegmentedBranchResult:
     branch_id: int
-    final_records: Dict[int, tuple[int, float, float, float, float]]
+    final_records: Dict[int, tuple[int, float, float, float, float] | tuple[int, float, float, float, float, float]]
     survivors: List[dict]
     depo_imports: List[dict]
     central_history: List[dict]
@@ -244,6 +248,15 @@ class SegmentedBranchResult:
     deposit_path: str | None
     deposit_shift_gyr: float | None
 
+
+def ReportWorkerFailure(*, Context, Futures):
+    """Report the active exception before the process pool waits for workers."""
+    print(f"FAILED {Context}; waiting for running workers to finish.",
+          file=sys.stderr, flush=True)
+    traceback.print_exc(file=sys.stderr)
+    sys.stderr.flush()
+    for PendingFuture in Futures:
+        PendingFuture.cancel()
 
 def _validate_worker_count(value: object, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -420,7 +433,7 @@ def _check_project_layout(
     if plot_kong_li2026b_requested and (not PLOT_KONG_LI2026B_PATH.is_file()):
         raise FileNotFoundError(
             f"Expected bundled High-z SMBHs repository layout under {PROJECT_ROOT}; "
-            f"missing Kong&Li2026b plot script: {PLOT_KONG_LI2026B_PATH}"
+            f"missing Kong+2027b plot script: {PLOT_KONG_LI2026B_PATH}"
         )
     effective_tree_dir = tree_dir.resolve() if tree_dir is not None else DEFAULT_TREE_DIR
     if not effective_tree_dir.is_dir():
@@ -574,7 +587,7 @@ def _checked_non_negative_time(value: float, name: str) -> float:
     return 0.0 if time_value < 0.0 else float(time_value)
 
 
-def _check_gcfin_array(gcfin_arr: np.ndarray, context: str) -> np.ndarray:
+def _check_gcfin_array(gcfin_arr: np.ndarray, context: str, *, RHMode: str = "none") -> np.ndarray:
     raw = np.asarray(gcfin_arr, dtype=object)
     arr = np.array(raw, dtype=object, copy=True)
     if arr.ndim != 2 or arr.shape[1] <= 8:
@@ -610,10 +623,18 @@ def _check_gcfin_array(gcfin_arr: np.ndarray, context: str) -> np.ndarray:
         [_checked_non_negative_time(float(value), f"{context} initial lookback time") for value in arr[:, 5]],
         dtype=float,
     )
+    if arr.shape[1] != (10 if RHMode == "evo" else 9):
+        raise ValueError(f"{context}: wrong final-GC schema for --r_h {RHMode}.")
+    if RHMode == "evo":
+        RadiiPc = _physical_column(arr[:, 9], f"{context} structural radii [pc]", non_negative=True)
+        Live = (status == STAT_ALIVE) & (np.asarray(arr[:, 2], dtype=float) > 0.0)
+        if np.any(RadiiPc[Live] <= 0.0) or np.any(RadiiPc[~Live] != 0.0):
+            raise ValueError(f"{context}: live GCs require positive radii; terminal rows require zero.")
+        arr[:, 9] = RadiiPc
     return arr
 
 
-def _format_combined_gcfin_row(hid: int, row: str, formation_row: np.ndarray | None = None, gc_index_halo_override: int | None = None) -> str:
+def _format_combined_gcfin_row(hid: int, row: str, formation_row: np.ndarray | None = None, gc_index_halo_override: int | None = None, *, RHMode: str = "none") -> str:
     """Reformat one temporary per-halo GC row into the published finalGCs schema."""
 
     parts = row.split()
@@ -651,6 +672,14 @@ def _format_combined_gcfin_row(hid: int, row: str, formation_row: np.ndarray | N
         sigma_h_msun_pc2 = check_finite_positive(float(formation_values[11]), name="GC half-mass surface density")
         M_IMBH_init = check_finite_non_negative(float(formation_values[12]), name="Initial IMBH mass")
     M_IMBH_final = check_finite_non_negative(float(parts[8]), name="Final IMBH mass")
+    if len(parts) != (10 if RHMode == "evo" else 9):
+        raise ValueError(f"Unexpected per-halo final-GC schema for --r_h {RHMode}.")
+    RadiusSuffix = ""
+    if RHMode == "evo":
+        RadiusPc = check_finite_non_negative(float(parts[9]), name="Final structural radius [pc]")
+        if (status == STAT_ALIVE and m_gc_final > 0.0) != (RadiusPc > 0.0):
+            raise ValueError("Final structural radius conflicts with GC status.")
+        RadiusSuffix = f" {RadiusPc:.10e}"
 
     return (
         f"{hid:d} {gc_index_halo:d} {status:d} "
@@ -658,7 +687,7 @@ def _format_combined_gcfin_row(hid: int, row: str, formation_row: np.ndarray | N
         f"{lookback_time_final_gyr:.10e} {lookback_time_init_gyr:.10e} "
         f"{r_final_kpc:.10e} {r_init_kpc:.10e} "
         f"{gc_radius_pc:.10e} {sigma_h_msun_pc2:.10e} {feh:.10e} "
-        f"{M_IMBH_init:.10e} {M_IMBH_final:.10e}"
+        f"{M_IMBH_init:.10e} {M_IMBH_final:.10e}{RadiusSuffix}"
     )
 
 
@@ -774,6 +803,8 @@ def _combine_per_halo_outputs(
     ns_value: float,
     halo_ids: Sequence[int],
     all_rows: np.ndarray,
+    *,
+    RHMode: str = "none",
 ) -> None:
     """Merge temporary per-halo outputs into the single published files."""
 
@@ -793,7 +824,9 @@ def _combine_per_halo_outputs(
     depos_out = output_dir / "depos.dat"
 
     with gcfin_out.open("w", encoding="utf-8") as f_gcfin:
-        f_gcfin.write("# " + COMBINED_FINAL_GC_HEADER.replace("\n", "\n# ") + "\n")
+        CombinedHeader = GCStructureHeader(Header=COMBINED_FINAL_GC_HEADER, RHMode=RHMode,
+                                           Columns="r_h_final_pc")
+        f_gcfin.write("# " + CombinedHeader.replace("\n", "\n# ") + "\n")
         for hid in halo_ids_sorted:
             src = _tmp_product_path(per_halo_dir, "final_gcs_halo", hid, ns_tag)
             if not src.exists():
@@ -814,7 +847,7 @@ def _combine_per_halo_outputs(
                 # GC indices inside each temporary halo file are 1-based and
                 # follow that halo's local allcat ordering.
                 formation_row = halo_rows[gc_index_halo - 1]
-                f_gcfin.write(_format_combined_gcfin_row(hid, row, formation_row=formation_row) + "\n")
+                f_gcfin.write(_format_combined_gcfin_row(hid, row, formation_row=formation_row, RHMode=RHMode) + "\n")
 
     with depos_out.open("w", encoding="utf-8") as f_depos:
         f_depos.write("# " + COMBINED_DEPOS_HEADER.replace("\n", "\n# ") + "\n")
@@ -1237,6 +1270,12 @@ def _mpb_branch_id(tree_rows: np.ndarray) -> int:
     return fixed_tree_mpb_branch_id(rows[:, 0], rows[:, 3])
 
 
+def ValidateExSituMode(*, Mode: str) -> str:
+    """Reject unknown modes before formation, worker, or event work begins."""
+    if Mode not in ("const", "tide"):
+        raise ValueError("ExSituMode must be const or tide.")
+    return Mode
+
 @dataclass(frozen=True)
 class BranchMergerEvent:
     source_branch_id: int
@@ -1248,11 +1287,35 @@ class BranchMergerEvent:
     recipient_mhalo_msun: float
     recipient_rvir_kpc: float
     r_accretion_kpc: float
+    SourceSpinComponents: tuple[float, float, float] | None = None
+    RecipientSpinSamples: tuple[tuple[float, float, float, float], ...] = ()
 
 
-def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: set[int] | None = None) -> Dict[int, BranchMergerEvent]:
+def BuildImportProfiles(*, Event: BranchMergerEvent):
+    """Evaluate profile inputs only for an actual tide-mode import with survivors."""
+    if Event.SourceSpinComponents is None or not Event.RecipientSpinSamples:
+        raise ValueError("Tide-mode merger event lacks source/recipient spin inputs.")
+    # Interpolate magnitudes in cosmic time, not vector components or redshift.
+    Samples = np.asarray(Event.RecipientSpinSamples, dtype=float)
+    Times = np.array([Redshift2CosmicAge(z=Value, time_unit="Gyr") for Value in Samples[:, 0]])
+    Magnitudes = np.linalg.norm(Samples[:, 1:4], axis=1) * 1.0e3 / ReducedH0
+    Order = np.argsort(Times, kind="stable")
+    return (
+        BuildFrozenGalaxyProfile(
+            HaloMassMsun=10.0**Event.source_logmh, Redshift=Event.z_merge,
+            SpinPcKms=float(np.linalg.norm(Event.SourceSpinComponents)) * 1.0e3 / ReducedH0,
+        ),
+        BuildFrozenGalaxyProfile(
+            HaloMassMsun=Event.recipient_mhalo_msun, Redshift=Event.z_merge,
+            SpinPcKms=float(np.interp(Event.t_merge_gyr, Times[Order], Magnitudes[Order])),
+            VirialRadiusKpc=Event.recipient_rvir_kpc,
+        ),
+    )
+
+def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: set[int] | None = None, *, ExSituMode: str = "const") -> Dict[int, BranchMergerEvent]:
     """Build branch-merger events from fixed-tree descendant IDs."""
 
+    ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     rows = np.asarray(tree_rows, dtype=object)
     if rows.ndim != 2 or rows.shape[0] == 0 or rows.shape[1] < 9:
         raise ValueError("Cannot build branch-merger events from an empty or malformed fixed tree.")
@@ -1332,6 +1395,17 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
         recipient_logmh = check_finite(recipient_logmh, name="Recipient halo log mass")
         recipient_mhalo_msun = check_finite_positive(10.0 ** recipient_logmh, name="Recipient halo mass")
         recipient_rvir_kpc = check_finite_positive(Rv(Mhalo=recipient_mhalo_msun, z=z_merge), name="Recipient virial radius")
+        # Store raw inputs only: future edges are filtered later, and a child may have no survivors.
+        SourceSpinComponents = None
+        RecipientSpinSamples = ()
+        if ExSituMode == "tide":
+            SourceSpinComponents = tuple(float(Value) for Value in terminal[6:9])
+            if len(candidates) == 1:
+                RecipientSpinSamples = ((z_merge, *(float(Value) for Value in recipient[6:9])),)
+            else:
+                RecipientSpinSamples = tuple(
+                    (float(Row[5]), *(float(Value) for Value in Row[6:9])) for Row in mpb_rows
+                )
         events[branch_id] = BranchMergerEvent(
             source_branch_id=int(branch_id),
             recipient_branch_id=int(recipient_branch),
@@ -1342,6 +1416,8 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
             recipient_mhalo_msun=recipient_mhalo_msun,
             recipient_rvir_kpc=recipient_rvir_kpc,
             r_accretion_kpc=0.5 * recipient_rvir_kpc,
+            SourceSpinComponents=SourceSpinComponents,
+            RecipientSpinSamples=RecipientSpinSamples,
         )
     return events
 
@@ -1642,17 +1718,18 @@ def _stable_row_order(all_rows: np.ndarray) -> np.ndarray:
 
 
 def _run_main_spatial_for_ns(
+    *,
     stage_dir: Path,
     data_dir: Path,
     tree_dir: Path,
     ns_value: float,
-    *,
     p2: float,
     p3: float,
     lg_cut_off_mass: float,
     Mmin: float,
     IMBH: float,
     fit: str,
+    FHMode: str,
     run_all: int,
     log_mh_min: float,
     log_mh_max: float,
@@ -1686,6 +1763,8 @@ def _run_main_spatial_for_ns(
         repr(float(FinalZ)),
         "--fit",
         fit,
+        "--f_h",
+        FHMode,
         "--run-all",
         str(int(run_all)),
         "--log-mh-min",
@@ -1725,7 +1804,7 @@ def _run_main_spatial_for_ns(
 PLOT_RUNNERS = {
     "choksi2018": (PLOT_CHOKSI2018_PATH, "_plots_Choksi+2018", "plot_Choksi+2018.py"),
     "kongli2026a": (PLOT_KONG_LI2026A_PATH, "_plots_Kong&Li2026a", "plot_Kong&Li2026a.py"),
-    "kongli2026b": (PLOT_KONG_LI2026B_PATH, "_plots_Kong&Li2026b", "plot_Kong&Li2026b.py"),
+    "kongli2026b": (PLOT_KONG_LI2026B_PATH, "_plots_Kong+2027b", "plot_Kong+2027b.py"),
     "gao2024": (PLOT_GAO2024_PATH, "_plots_Gao+2024", "plot_Gao+2024.py"),
 }
 
@@ -1805,7 +1884,7 @@ def _build_allcat_table(
     ]
     return np.asarray(rows, dtype=object)
 
-def _state_from_formation_row(global_index: int, row: np.ndarray) -> dict:
+def _state_from_formation_row(global_index: int, row: np.ndarray, *, RHMode: str = "none") -> dict:
     row_arr = np.asarray(row, dtype=object)
     if row_arr.ndim != 1 or row_arr.size != 13:
         raise ValueError(
@@ -1817,7 +1896,7 @@ def _state_from_formation_row(global_index: int, row: np.ndarray) -> dict:
     gc_radius_pc = check_finite_positive(float(row_arr[10]), name="GC half-mass radius")
     sigma_h_msun_pc2 = check_finite_positive(float(row_arr[11]), name="GC half-mass surface density")
     M_IMBH_init = check_finite_non_negative(float(row_arr[12]), name="initial IMBH mass")
-    return {
+    State = {
         "global_index": int(global_index),
         "hid_z0": int(parse_exact_int64(row_arr[0], name="formation halo ID")),
         "track_id": int(parse_exact_int64(row_arr[2], name="formation subhalo ID")),
@@ -1836,9 +1915,19 @@ def _state_from_formation_row(global_index: int, row: np.ndarray) -> dict:
         "M_IMBH_init": M_IMBH_init,
         "M_IMBH_current": M_IMBH_init,
     }
+    if RHMode == "evo":
+        # Use the solver's existing mass units and naked-BH threshold.
+        State["current_is_wanderer"] = (
+            M_IMBH_init / 1.0e5 >= m_init / 1.0e5 - 1.0e-12
+        )
+        if State["current_is_wanderer"]:
+            State["current_mass_msun"] = M_IMBH_init
+        State["current_r_h_pc"] = gc_radius_pc if (
+            not State["current_is_wanderer"] and current_r > MIN_RAD_KPC) else 0.0
+    return State
 
 
-def _extended_gcini_rows_from_states(states: Sequence[dict]) -> np.ndarray:
+def _extended_gcini_rows_from_states(states: Sequence[dict], *, RHMode: str = "none") -> np.ndarray:
     rows: List[List[object]] = []
     for state in states:
         deposit_only = bool(state.get("deposit_only", False))
@@ -1882,6 +1971,11 @@ def _extended_gcini_rows_from_states(states: Sequence[dict]) -> np.ndarray:
                 np.int64(1 if deposit_only else 0),
             ]
         )
+        if RHMode == "evo":
+            rows[-1].append(check_finite_non_negative(
+                float(state["current_r_h_pc"]), name="continuation structural radius [pc]",
+            ))
+            rows[-1].append(np.int64(1 if state["current_is_wanderer"] else 0))
     return np.asarray(rows, dtype=object)
 
 
@@ -1898,6 +1992,9 @@ def _deposit_only_state_from_state(state: dict, channels_msun: np.ndarray, *, cu
     imported["M_IMBH_init"] = 0.0
     imported["M_IMBH_current"] = 0.0
     imported["deposit_only"] = True
+    if "current_r_h_pc" in imported:
+        imported["current_r_h_pc"] = 0.0
+        imported["current_is_wanderer"] = False
     imported["depo_channels_msun"] = channels.astype(float)
     provenance = state.get("deposit_provenance")
     if provenance is None:
@@ -1979,7 +2076,8 @@ def _imported_deposition_channels(depo_array: np.ndarray, selected_bins: np.ndar
     return 1.0e5 * selected_sum
 
 
-def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], mpb_branch: int) -> Dict[int, BranchMergerEvent]:
+def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], mpb_branch: int, *, ExSituMode: str = "const") -> Dict[int, BranchMergerEvent]:
+    ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     mpb_branch = int(mpb_branch)
     if mpb_branch < 0:
         raise ValueError(f"MPB branch ID must be non-negative; got {mpb_branch}")
@@ -1991,7 +2089,7 @@ def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], m
         missing = required.difference(events.keys()).difference({int(mpb_branch)})
         if not missing:
             return events
-        new_events = _branch_merger_events_by_source(tree_rows, missing)
+        new_events = _branch_merger_events_by_source(tree_rows, missing, ExSituMode=ExSituMode)
         unresolved = missing.difference(new_events.keys())
         if unresolved:
             unresolved_preview = ", ".join(str(branch) for branch in sorted(unresolved)[:10])
@@ -2077,12 +2175,17 @@ def _evolve_one_segmented_branch_task(
     ts_r: float,
     eddington_ratio: float,
     EddingtonMode: str,
-    DurationMyr: float,
+    AccretionTime: float,
     P3: float,
     out_redshifts: Sequence[float],
+    ExSituMode: str = "const",
+    RHMode: str = "none",
+    DisruptMode: str = "rho_h",
 ) -> SegmentedBranchResult:
     """Evolve one branch after all of its child branch results are available."""
 
+    ValidateGCStructureModes(RHMode=RHMode, DisruptMode=DisruptMode)
+    ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     branch = int(branch_id)
     hz0_i = int(hz0)
     mpb_branch_i = int(mpb_branch)
@@ -2102,13 +2205,13 @@ def _evolve_one_segmented_branch_task(
         raise ValueError(f"Halo {hz0_i} branch {branch} received duplicate child results: {child_ids}")
 
     t_z0 = float(Redshift2CosmicAge(0.0, time_unit="Gyr"))
-    final_records: Dict[int, tuple[int, float, float, float, float]] = {}
+    final_records: Dict[int, tuple[int, float, float, float, float] | tuple[int, float, float, float, float, float]] = {}
     imbh_inventory_by_z: Dict[float, float] = {
         float(z): 0.0 for z in ([float(FinalZ)] + [float(v) for v in out_redshifts])
     }
     live_states: List[dict] = initial_states_arr
     AccretionEpisodes = BuildAccretionEpisodes(
-        TreeRows=tree_rows_arr, BranchId=branch, P3=P3, DurationMyr=DurationMyr,
+        TreeRows=tree_rows_arr, BranchId=branch, P3=P3, AccretionTime=AccretionTime,
         FinalTimeGyr=float(Redshift2CosmicAge(z=float(branch_final_redshift), time_unit="Gyr")),
     ) if EddingtonMode == "episodic" else ()
     # Smooth growth and mergers use the same GC threshold, independent of GC draws.
@@ -2168,16 +2271,40 @@ def _evolve_one_segmented_branch_task(
             continued_depo["current_z"] = float(event.z_merge)
             continued_depo["current_r_kpc"] = MIN_RAD_KPC
             live_states.append(continued_depo)
+        if ExSituMode == "tide" and child_result.survivors:
+            try:
+                SourceProfile, RecipientProfile = BuildImportProfiles(Event=event)
+            except (ValueError, OverflowError, FloatingPointError) as Error:
+                raise ValueError(
+                    f"Halo {hz0_i} source branch {event.source_branch_id} recipient {branch} "
+                    f"z={event.z_merge}: invalid tidal-release profile: {Error}"
+                ) from Error
         for survivor in child_result.survivors:
             continued = dict(survivor)
+            ReleaseRadiusKpc = event.r_accretion_kpc
+            if ExSituMode == "tide":
+                try:
+                    ReleaseRadiusKpc = TidalReleaseRadiusKpc(
+                        SatelliteRadiusKpc=float(survivor["current_r_kpc"]),
+                        Source=SourceProfile, Recipient=RecipientProfile,
+                    )
+                except (ValueError, RuntimeError, OverflowError, FloatingPointError) as Error:
+                    raise ValueError(
+                        f"Halo {hz0_i} source branch {event.source_branch_id} recipient {branch} "
+                        f"z={event.z_merge} GC {survivor['global_index']}: tidal release failed: {Error}"
+                    ) from Error
             continued["current_r_kpc"] = check_finite_positive(
-                event.r_accretion_kpc,
+                ReleaseRadiusKpc,
                 name="branch accretion radius",
             )
             continued["current_z"] = check_finite_non_negative(
                 event.z_merge,
                 name="branch merger redshift",
             )
+            # Release inside the fixed sink has no continuing cluster structure.
+            # The solver still records the NSC/BH arrival and transfers the mass.
+            if RHMode == "evo" and continued["current_r_kpc"] <= MIN_RAD_KPC:
+                continued["current_r_h_pc"] = 0.0
             live_states.append(continued)
 
     final_redshift = check_finite_non_negative(
@@ -2209,7 +2336,7 @@ def _evolve_one_segmented_branch_task(
             lookback_final_z0,
             r_final_i,
             m_imbh_final_i,
-        )
+        ) + ((float(out_row[9]),) if RHMode == "evo" else ())
 
     if live_states:
         for state in live_states:
@@ -2228,10 +2355,10 @@ def _evolve_one_segmented_branch_task(
         gcini_segment = tmp_work_dir_p / f"gcini_halo{hz0_i}_branch{branch}_seg_ns{ns_tag}.txt"
         _write_typed_rows(
             gcini_segment,
-            _extended_gcini_rows_from_states(live_states),
-            EXTENDED_GCINI_FMT,
-            {0, 1, 15, 19},
-            EXTENDED_GCINI_HEADER,
+            _extended_gcini_rows_from_states(live_states, RHMode=RHMode),
+            EXTENDED_GCINI_FMT + (["%.10e", "%d"] if RHMode == "evo" else []),
+            {0, 1, 15, 19, 21} if RHMode == "evo" else {0, 1, 15, 19},
+            EXTENDED_GCINI_HEADER + (" current_r_h_pc current_is_wanderer" if RHMode == "evo" else ""),
             "extended GCini",
         )
         tree_segment = _tmp_product_path(
@@ -2267,11 +2394,17 @@ def _evolve_one_segmented_branch_task(
             final_redshift=float(final_redshift),
             eddington_ratio=float(eddington_ratio),
             EddingtonMode=EddingtonMode,
-            DurationMyr=DurationMyr,
+            AccretionTime=AccretionTime,
             P3=P3,
             inventory_redshifts=[float(FinalZ)] + [float(z) for z in out_redshifts],
+            RHMode=RHMode,
+            DisruptMode=DisruptMode,
+            CentralBHImports=(
+                tuple(dict(Event) for Event in central_deltas if Event.get("event_type") == "branch_bh_import")
+                if DisruptMode == "Jacobi" else ()
+            ),
         )
-        gcfin_arr = _check_gcfin_array(gcfin_arr, f"halo {hz0_i} branch {branch}")
+        gcfin_arr = _check_gcfin_array(gcfin_arr, f"halo {hz0_i} branch {branch}", RHMode=RHMode)
         depo_arr = np.asarray(depo_arr, dtype=float)
         if depo_arr.ndim != 3 or depo_arr.shape[0] != len(live_states):
             raise ValueError(
@@ -2346,6 +2479,9 @@ def _evolve_one_segmented_branch_task(
                     continued["current_z"] = float(final_redshift)
                     continued["current_r_kpc"] = float(out_row[6])
                     continued["M_IMBH_current"] = float(M_IMBH_current)
+                    if RHMode == "evo":
+                        continued["current_r_h_pc"] = float(out_row[9])
+                        continued["current_is_wanderer"] = status_i == STAT_WANDER
                     survivors.append(continued)
                 else:
                     finalise_state(state, out_row)
@@ -2416,14 +2552,19 @@ def _evolve_one_segmented_halo_task(
     ts_r: float,
     eddington_ratio: float,
     EddingtonMode: str,
-    DurationMyr: float,
+    AccretionTime: float,
     P3: float,
     satellite_jobs: int,
     out_redshifts: Sequence[float],
     FinalZ: float = 0.0,
+    ExSituMode: str = "const",
+    RHMode: str = "none",
+    DisruptMode: str = "rho_h",
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float], float]:
     """Evolve one halo with dependency-aware branch continuation."""
 
+    ValidateGCStructureModes(RHMode=RHMode, DisruptMode=DisruptMode)
+    ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     tmp_work_dir_p = Path(tmp_work_dir)
     halo_rows_arr = np.asarray(halo_rows, dtype=object)
     halo_global_indices_arr = _exact_int_column(halo_global_indices, "halo global indices", non_negative=True)
@@ -2444,12 +2585,14 @@ def _evolve_one_segmented_halo_task(
     initial_by_branch: Dict[int, List[dict]] = {}
     local_position_by_global = {int(global_index): pos for pos, global_index in enumerate(halo_global_indices_arr)}
     for global_index, row, branch_id in zip(halo_global_indices_arr, halo_rows_arr, branch_ids_arr):
-        initial_by_branch.setdefault(int(branch_id), []).append(_state_from_formation_row(int(global_index), row))
+        initial_by_branch.setdefault(int(branch_id), []).append(_state_from_formation_row(int(global_index), row, RHMode=RHMode))
 
     # Cut future merger edges, keeping their live branches as independent endpoint roots.
     events_by_source = {
         Source: Event
-        for Source, Event in _required_branch_events(tree_rows_arr, set(initial_by_branch.keys()), mpb_branch).items()
+        for Source, Event in _required_branch_events(
+            tree_rows_arr, set(initial_by_branch.keys()), mpb_branch, ExSituMode=ExSituMode,
+        ).items()
         if Event.z_merge >= FinalZ
     }
     children_by_recipient: Dict[int, List[int]] = {}
@@ -2495,9 +2638,12 @@ def _evolve_one_segmented_halo_task(
             "ts_r": float(ts_r),
             "eddington_ratio": float(eddington_ratio),
             "EddingtonMode": str(EddingtonMode),
-            "DurationMyr": float(DurationMyr),
+            "AccretionTime": float(AccretionTime),
             "P3": float(P3),
             "out_redshifts": [float(z) for z in out_redshifts],
+            "ExSituMode": ExSituMode,
+            "RHMode": RHMode,
+            "DisruptMode": DisruptMode,
         }
 
     results_by_branch: Dict[int, SegmentedBranchResult] = {}
@@ -2571,12 +2717,18 @@ def _evolve_one_segmented_halo_task(
                     key=lambda item: active_futures[item],
                 ):
                     branch = active_futures.pop(future)
-                    results_by_branch[branch] = future.result()
+                    try:
+                        results_by_branch[branch] = future.result()
+                    except Exception:
+                        ReportWorkerFailure(
+                            Context=f"halo={int(hz0)} branch={branch}", Futures=active_futures,
+                        )
+                        raise
 
     mpb_result = _evolve_one_segmented_branch_task(**branch_kwargs(int(mpb_branch)))
     results_by_branch[int(mpb_branch)] = mpb_result
 
-    final_records: Dict[int, tuple[int, float, float, float, float]] = {}
+    final_records: Dict[int, tuple[int, float, float, float, float] | tuple[int, float, float, float, float, float]] = {}
     imbh_inventory_by_z: Dict[float, float] = {
         float(z): 0.0 for z in ([float(FinalZ)] + [float(v) for v in out_redshifts])
     }
@@ -2620,11 +2772,15 @@ def _evolve_one_segmented_halo_task(
     ns_tag = str(ns_tag)
     gcfin_halo = _tmp_product_path(tmp_work_dir_p, "final_gcs_halo", int(hz0), ns_tag)
     with gcfin_halo.open("w", encoding="utf-8") as fgc:
-        fgc.write("# " + FINAL_GC_HEADER.replace("\n", "\n# ") + "\n")
+        HaloHeader = (GCStructureHeader(Header=EVOLUTION_FINAL_GC_HEADER, RHMode=RHMode,
+                                        Columns="r_h_final_pc") if RHMode == "evo" else FINAL_GC_HEADER)
+        fgc.write("# " + HaloHeader.replace("\n", "\n# ") + "\n")
         for global_index in halo_global_indices_arr:
             local_pos = int(local_position_by_global[int(global_index)])
             row = halo_rows_arr[local_pos]
-            status_i, m_final_i, lookback_i, r_final_i, M_IMBH_final_i = final_records[int(global_index)]
+            Record = final_records[int(global_index)]
+            status_i, m_final_i, lookback_i, r_final_i, M_IMBH_final_i = Record[:5]
+            RadiusSuffix = f" {float(Record[5]):.10e}" if RHMode == "evo" else ""
             lookback_init_i = _checked_non_negative_time(
                 t_z0 - float(Redshift2CosmicAge(check_finite_non_negative(float(row[7]), name="formation redshift"), time_unit="Gyr")),
                 "initial lookback time",
@@ -2632,7 +2788,7 @@ def _evolve_one_segmented_halo_task(
             fgc.write(
                 f"{local_pos + 1:d} {int(status_i):d} {float(m_final_i):.10e} {check_finite_positive(10.0 ** float(row[6]), name='initial GC mass'):.10e} "
                 f"{float(lookback_i):.10e} {float(lookback_init_i):.10e} "
-                f"{float(r_final_i):.10e} {check_finite_positive(float(row[9]), name='initial GC radius'):.10e} {float(M_IMBH_final_i):.10e}\n"
+                f"{float(r_final_i):.10e} {check_finite_positive(float(row[9]), name='initial GC radius'):.10e} {float(M_IMBH_final_i):.10e}{RadiusSuffix}\n"
             )
             status[local_pos] = int(status_i)
             m_final[local_pos] = float(m_final_i)
@@ -2674,6 +2830,7 @@ def _run_single_ns_pipeline(
     Mmin: float,
     IMBH: float,
     fit: str,
+    FHMode: str,
     run_all: int,
     log_mh_min: float,
     log_mh_max: float,
@@ -2682,13 +2839,18 @@ def _run_single_ns_pipeline(
     ts_r: float,
     eddington_ratio: float,
     EddingtonMode: str,
-    DurationMyr: float,
+    AccretionTime: float,
     out_redshifts: Sequence[float],
     main_jobs: int,
     satellite_jobs: int,
-    FinalZ: float = 0.0) -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    FinalZ: float = 0.0,
+    ExSituMode: str = "const",
+    RHMode: str = "none",
+    DisruptMode: str = "rho_h") -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Run formation and evolution once for one Sérsic index value."""
 
+    ValidateGCStructureModes(RHMode=RHMode, DisruptMode=DisruptMode)
+    ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     Mmin, IMBH = _validate_formation_parameters(Mmin, IMBH)
     fit = validate_imbh_fit(fit)
     ns_tag = _ns_tag(ns)
@@ -2701,16 +2863,17 @@ def _run_single_ns_pipeline(
     _clear_dir_contents(tmp_gcini_dir)
 
     all_path = _run_main_spatial_for_ns(
-        stage_dir,
-        data_dir,
-        tree_dir,
-        ns,
+        stage_dir=stage_dir,
+        data_dir=data_dir,
+        tree_dir=tree_dir,
+        ns_value=ns,
         p2=p2,
         p3=p3,
         lg_cut_off_mass=lg_cut_off_mass,
         Mmin=Mmin,
         IMBH=IMBH,
         fit=fit,
+        FHMode=FHMode,
         run_all=run_all,
         log_mh_min=log_mh_min,
         log_mh_max=log_mh_max,
@@ -2764,11 +2927,14 @@ def _run_single_ns_pipeline(
                 ts_r=ts_r,
                 eddington_ratio=eddington_ratio,
                 EddingtonMode=EddingtonMode,
-                DurationMyr=DurationMyr,
+                AccretionTime=AccretionTime,
                 P3=p3,
                 satellite_jobs=satellite_jobs,
                 out_redshifts=out_redshifts,
                 FinalZ=FinalZ,
+                ExSituMode=ExSituMode,
+                RHMode=RHMode,
+                DisruptMode=DisruptMode,
             )
             status[idx] = status_h
             m_final[idx] = m_final_h
@@ -2797,17 +2963,26 @@ def _run_single_ns_pipeline(
                     ts_r=ts_r,
                     eddington_ratio=eddington_ratio,
                     EddingtonMode=EddingtonMode,
-                    DurationMyr=DurationMyr,
+                    AccretionTime=AccretionTime,
                     P3=p3,
                     satellite_jobs=satellite_jobs,
                     out_redshifts=out_redshifts,
                     FinalZ=FinalZ,
+                    ExSituMode=ExSituMode,
+                    RHMode=RHMode,
+                    DisruptMode=DisruptMode,
                 )
                 futures[fut] = int(hz0)
 
             completed = 0
             for fut in as_completed(futures):
-                hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory, SatelliteCentralMass = fut.result()
+                try:
+                    hz0_ret, status_h, m_final_h, lookback_time_final_h, r_final_h, M_IMBH_final_h, central_history, _imbh_inventory, SatelliteCentralMass = fut.result()
+                except Exception:
+                    ReportWorkerFailure(
+                        Context=f"halo={futures[fut]}", Futures=futures,
+                    )
+                    raise
                 idx = halo_index_map[hz0_ret]
                 status[idx] = status_h
                 m_final[idx] = m_final_h
@@ -2841,6 +3016,7 @@ def _run_single_ns_pipeline(
         ns_value=ns,
         halo_ids=unique_halos,
         all_rows=all_rows,
+        RHMode=RHMode,
     )
 
     summary_df = pd.DataFrame(
@@ -2920,11 +3096,16 @@ def main() -> None:
 
     parser.add_argument(
         "--Eddington-mode", dest="EddingtonMode", choices=("continuous", "episodic"), default="continuous",
-        help="central BH accretion mode; continuous preserves the existing behavior; episodic uses triggered windows set by --accretion-duration-myr",
+        help="central BH accretion mode; continuous preserves the existing behavior; episodic uses durations selected by --accretion-time",
     )
     parser.add_argument(
-        "--accretion-duration-myr", dest="DurationMyr", type=float, default=AccretionDurationMyr,
-        help="positive accretion episode duration [Myr]; used only in episodic mode",
+        "--accretion-time", dest="AccretionTime", type=float, default=AccretionTimeDefault,
+        help="finite positive episode duration: <=1 is a fraction of the trigger halo dynamical time; >1 is fixed Myr; episodic mode only; default: 0.01",
+    )
+
+    parser.add_argument(
+        "--ex-situ", dest="ExSituMode", choices=("const", "tide"), default="const",
+        help="Ex-situ survivor orbit: const = 0.5 Rvir; tide = circular-Jacobi tidal release at merger.",
     )
 
     # Formation-model parameters passed directly to main_spatial.py.
@@ -2960,6 +3141,10 @@ def main() -> None:
             "(default: Rantala+2026)"
         ),
     )
+    parser.add_argument("--f_h", dest="FHMode", choices=("const", "time", "scale"), default="const",
+                        help=("birth cluster size: const uses f_h=0.125; time is linear in cosmic age; "
+                              "scale uses (1+min(z_birth,10))^(-ln(8)/ln(11)); "
+                              "time and scale use f_h=0.125 at z_birth>=10 and f_h=1 at z_birth=0"))
     parser.add_argument("--run-all", type=int, default=1, help="if 1, process all halos in the tree set; if 0, apply the mass window and halo count below")
     parser.add_argument("--log-mh-min", type=float, default=11.5, help="minimum descendant z=0 host-halo log mass when --run-all=0")
     parser.add_argument("--log-mh-max", type=float, default=12.5, help="maximum descendant z=0 host-halo log mass when --run-all=0")
@@ -3004,15 +3189,20 @@ def main() -> None:
         help="Run plot/plot_Kong&Li2026a.py automatically after the simulation and write figures to <output>/_plots_Kong&Li2026a.",
     )
     parser.add_argument(
-        "--plot_KongLi2026b",
+        "--plot_Kong+2027b", "--plot_KongLi2026b",
         dest="plot_kongli2026b",
         action="store_true",
-        help="Run plot/plot_Kong&Li2026b.py automatically after the simulation and write figures to <output>/_plots_Kong&Li2026b.",
+        help="Run plot/plot_Kong+2027b.py automatically after the simulation and write figures to <output>/_plots_Kong+2027b.",
     )
+    parser.add_argument("--r_h", dest="RHMode", choices=("none", "evo"), default="none",
+                        help="GC half-mass radius evolution")
+    parser.add_argument("--disrupt", dest="DisruptMode", choices=("rho_h", "Jacobi"), default="rho_h",
+                        help="Direct GC tidal-disruption criterion")
     if any(arg == "--jobs" or arg.startswith("--jobs=") for arg in sys.argv[1:]):
         parser.error("--jobs has been removed; use --main_jobs for different halos and --satellite_jobs for satellite branches")
     args = parser.parse_args()
     try:
+        ValidateGCStructureModes(RHMode=args.RHMode, DisruptMode=args.DisruptMode)
         FinalZ = check_finite_non_negative(args.final_z, name="Final redshift final_z")
         RequestedOutZ = _parse_out_z(args.out_z)
         out_redshifts = [Z for Z in RequestedOutZ if Z > FinalZ]
@@ -3021,7 +3211,7 @@ def main() -> None:
         fit = validate_imbh_fit(args.fit)
         main_jobs = _validate_worker_count(args.main_jobs, "main_jobs")
         satellite_jobs = _validate_worker_count(args.satellite_jobs, "satellite_jobs")
-        DurationMyr = check_finite_positive(args.DurationMyr, name="Accretion episode duration [Myr]")
+        AccretionTime = check_finite_positive(args.AccretionTime, name="Accretion time (<=1: dynamical fraction; >1: Myr)")
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -3081,6 +3271,10 @@ def main() -> None:
             Mmin=Mmin,
             IMBH=IMBH,
             fit=fit,
+            FHMode=args.FHMode,
+            ExSituMode=args.ExSituMode,
+            RHMode=args.RHMode,
+            DisruptMode=args.DisruptMode,
             run_all=args.run_all,
             log_mh_min=args.log_mh_min,
             log_mh_max=args.log_mh_max,
@@ -3089,7 +3283,7 @@ def main() -> None:
             ts_r=args.ts_r,
             eddington_ratio=eddington_ratio,
             EddingtonMode=args.EddingtonMode,
-            DurationMyr=DurationMyr,
+            AccretionTime=AccretionTime,
             out_redshifts=out_redshifts,
             main_jobs=main_jobs,
             satellite_jobs=satellite_jobs,
@@ -3121,9 +3315,16 @@ def main() -> None:
             float(np.max(finite_central_warning_values)) if len(finite_central_warning_values) else 0.0
         )
         metadata = {
+            "r_h": args.RHMode,
+            "disrupt": args.DisruptMode,
+            "r_h_final_pc_definition": "Current effective 3D half-mass radius; zero for terminal or naked-BH rows.",
+            "radius_model": "Single-component balanced-evolution approximation; zeta=0.1, mbar=0.5 Msun, gamma=0.02.",
+            "Jacobi_model": "Instantaneous circular-orbit point-cluster scale; rh>=rJ is a termination prescription.",
+            "Jacobi_deposition_policy": "Legacy channel 0, piecewise constant volume density on saved bin_edges; legacy import-time approximations retained.",
             "N_S": float(ns_value),
             "main_jobs": int(main_jobs),
             "satellite_jobs": int(satellite_jobs),
+            "ex_situ_mode": args.ExSituMode,
             "tree_dir": str(tree_dir.resolve()),
             "final_redshift": float(FinalZ),
             "lookback_time_origin_redshift": 0.0,
@@ -3135,13 +3336,24 @@ def main() -> None:
             "ts_r": float(args.ts_r),
             "Eddington": float(eddington_ratio),
             "accretion_mode": str(args.EddingtonMode),
-            "accretion_duration_myr": float(DurationMyr),
+            "accretion_time": float(AccretionTime),
+            "accretion_duration_model": "halo_dynamical_time" if AccretionTime <= 1.0 else "fixed_myr",
+            "accretion_dynamical_fraction": float(AccretionTime) if AccretionTime <= 1.0 else None,
+            "accretion_duration_myr": float(AccretionTime) if AccretionTime > 1.0 else None,
+            "accretion_dynamical_time_definition": (
+                "Rvir/Vvir; Bryan-Norman virial overdensity relative to critical density; evaluated at trigger"
+                if AccretionTime <= 1.0 else None
+            ),
+            "accretion_duration_formula": (
+                "duration_yr = accretion_dynamical_fraction * halo_dynamical_time_yr"
+                if AccretionTime <= 1.0 else "duration_yr = accretion_duration_myr * 1e6"
+            ),
             "accretion_trigger": (
                 "exact GC formation growth criterion > p3 [Gyr^-1], including smooth growth"
                 if args.EddingtonMode == "episodic" else None
             ),
             "accretion_overlap": (
-                f"extend to {DurationMyr:g} Myr after the latest qualifying growth event at one input Eddington ratio"
+                "union of trigger-local windows, clipped at branch end, at one input Eddington ratio"
                 if args.EddingtonMode == "episodic" else None
             ),
             "accretion_missing_first_progenitor": (
@@ -3165,6 +3377,14 @@ def main() -> None:
             "Mmin": float(Mmin),
             "IMBH": float(IMBH),
             "fit": fit,
+            "f_h": args.FHMode,
+            "f_h_definition": (
+                "const: 0.125; time: 0.125 + 0.875*(max(t_birth,t10)-t10)/(t0-t10); "
+                "scale: (1+min(z_birth,10))**(-ln(8)/ln(11)); "
+                "t0=t(z=0), t10=t(z=10), t_birth=t(z_birth), all cosmic ages in Gyr "
+                "from config.Redshift2CosmicAge (shared model cosmology); "
+                "birth 3D half-mass-radius normalization, evaluated once per cluster"
+            ),
             "Mmin_definition": (
                 "Linear minimum initial GC mass in Msun used for the CIMF lower endpoint "
                 "and full-draw event sampling. Budgets below this endpoint and terminal "
@@ -3229,7 +3449,8 @@ def main() -> None:
                 "Deposit-sampling diagnostics record the closest deposited-profile block used for each z_out."
             ),
             "plot_schema": {
-                "finalGCs": list(COMBINED_FINAL_GC_HEADER.splitlines()[0].split()),
+                "finalGCs": list(GCStructureHeader(Header=COMBINED_FINAL_GC_HEADER, RHMode=args.RHMode,
+                                                  Columns="r_h_final_pc").splitlines()[0].split()),
                 "haloSummary": list(HALO_SUMMARY_COLUMNS),
                 "haloSummaryByZ": list(HALO_SUMMARY_BY_Z_COLUMNS),
                 "old_column_fallbacks": False,

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Kong & Li 2026 suite b figures for the High-z SMBH Seeds project.
+Kong et al. 2027 suite b figures for the High-z SMBH Seeds project.
 
-Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Kong&Li2026b.py
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/plot/plot_Kong+2027b.py
 Author: Chuizheng Kong
-Date:   2026-10-25
+Date:   2026-12-10
 """
 # Licensed under BSD-3-Clause License - see LICENSE
 
@@ -802,199 +802,684 @@ def plot_fig04_assembly(out_dir, summary_by_z, final_gc, context, score_table, b
     return fig, {"histories": histories, "rejected": rejected}
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Plot Kong & Li 2026 suite b (rotation, UV-aperture, halo-distribution, and assembly figures) from one High-z SMBH Seeds output directory.")
-    parser.add_argument("--out_dir", type=Path, required=True, help="Model output directory.")
-    parser.add_argument("--plot-dir", type=Path, default=None, help="Output plot directory. Default: <out_dir>/_plots_Kong&Li2026b.")
-    args = parser.parse_args()
-    out_dir = args.out_dir.resolve()
-    plot_dir = args.plot_dir.resolve() if args.plot_dir is not None else out_dir / "_plots_Kong&Li2026b"
-    plot_dir.mkdir(parents=True, exist_ok=True)
+def SaveFigure(*, Fig, Path):
+    Path.parent.mkdir(parents=True, exist_ok=True)
+    Fig.savefig(Path, dpi=STD_DPI, bbox_inches="tight")
+    plt.close(Fig)
+    print(f"Saved {Path}")
 
-    with (out_dir / "run_metadata.json").open("r", encoding="utf-8") as handle:
-        metadata = json.load(handle)
-    n_s = float(metadata["N_S"])
-    final_redshift = check_finite_non_negative(metadata.get("final_redshift", 0.0), name="Run final redshift")
-    if final_redshift > 7.04:
-        print("Kong&Li2026b Figs. 01-04 skipped: the required z=7.04 selection has not been reached.")
-        return
-    summary = pd.read_csv(out_dir / "haloSummaryByZ.csv", dtype=str).rename(columns={
-        "hid_z0": "halo_id_z0", "z_out": "redshift", "logMh_z_msun": "log10_halo_mass_at_redshift",
-        "M_NSC": "nsc_mass_msun", "M_SMBH_init": "central_bh_mass_init_msun", "M_SMBH_final": "central_bh_mass_final_msun",
-        "z_depos_sampled": "deposit_sample_redshift", "lookback_depos_sampled_gyr": "deposit_sample_lookback_gyr",
-    })
-    summary["halo_id_z0"] = _integer_values(summary["halo_id_z0"], "haloSummaryByZ halo IDs", non_negative=True)
-    for column in summary.columns:
-        if column != "halo_id_z0":
-            summary[column] = pd.to_numeric(summary[column], errors="coerce")
-    available = summary["halo_mass_available"].to_numpy(dtype=float) == 1.0
-    log_mass = summary["log10_halo_mass_at_redshift"].to_numpy(dtype=float)
-    summary["halo_mass_at_redshift_msun"] = np.where(available & np.isfinite(log_mass), np.power(10.0, log_mass), np.nan)
-    summary["mstar_z_smhm_msun"] = np.asarray([Mstar_SMHM(float(mass), float(redshift), scatter=False) if np.isfinite(mass) and mass > 0.0 and np.isfinite(redshift) and redshift >= 0.0 else np.nan for mass, redshift in zip(summary["halo_mass_at_redshift_msun"], summary["redshift"])])
-    final_gc = _read_headered_whitespace_table(out_dir / "finalGCs.dat")
-    for column in ("halo_id_z0", "gc_index_halo", "status"):
-        if column in final_gc:
-            final_gc[column] = _integer_values(final_gc[column], f"finalGCs {column}", non_negative=column != "status")
-    for column in final_gc.columns:
-        if column not in ("halo_id_z0", "gc_index_halo", "status"):
-            final_gc[column] = pd.to_numeric(final_gc[column], errors="coerce")
+def FirstFig04ThresholdTime(*, MassThreshold, EventTimes, EventMasses, ActiveAtEvents, Episodes, ActiveEdges, GrowthRate):
+    """Find the first crossing, preserving both accretion growth and import jumps."""
+    if MassThreshold == 0.0:
+        Positive = np.flatnonzero(EventMasses > 0.0)
+        return float(EventTimes[Positive[0]]) if len(Positive) else np.inf
+    Index = int(np.searchsorted(EventMasses, MassThreshold, side="left"))
+    JumpTime = float(EventTimes[Index]) if Index < len(EventTimes) else np.inf
+    if Index == 0 or EventMasses[Index - 1] <= 0.0 or GrowthRate <= 0.0:
+        return JumpTime
+    # Before the next sufficient post-event state, growth may cross the threshold.
+    NeededActiveTime = ActiveAtEvents[Index - 1] + math.log(MassThreshold / EventMasses[Index - 1]) / GrowthRate
+    EpisodeIndex = int(np.searchsorted(ActiveEdges[1:], NeededActiveTime, side="left"))
+    if EpisodeIndex == len(Episodes):
+        return JumpTime
+    GrowthTime = Episodes[EpisodeIndex, 0] + NeededActiveTime - ActiveEdges[EpisodeIndex]
+    return min(JumpTime, float(GrowthTime))
 
-    with (TNG_CATALOGUE_ROOT / TNG_TARGET_METADATA_FILENAME).open("r", encoding="utf-8") as handle:
-        catalogue_metadata = json.load(handle)
-    volumes = catalogue_metadata["full_box_selection"]["volume_physical_cmpc3"]
-    #tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"])
-    tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"]) if "tng100_1_dark" in volumes else np.nan
-    manifest = pd.read_csv(TNG_CATALOGUE_ROOT / TNG_TARGET_MANIFEST_FILENAME, dtype=str)
-    #manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark", "tng100_1_dark")}
-    manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark")}
-    lookup = pd.read_csv(out_dir / TNG_TREE_LOOKUP_FILENAME, dtype=str).rename(columns={"hid_z0": "halo_id_z0"})
-    lookup["halo_id_z0"] = _integer_values(lookup["halo_id_z0"], "TNG halo-tree lookup IDs", non_negative=True)
-    lookup["simulation_key"] = lookup["simulation_key"].astype(str).str.strip()
-    lookup["fixed_tree_basename"] = lookup["fixed_tree_basename"].astype(str).str.strip()
-    lookup_ids = lookup["halo_id_z0"].to_numpy(dtype=np.int64)
-    weight_by_halo = dict(zip(lookup_ids, np.where(lookup["simulation_key"].eq("tng100_1_dark"), tng100_weight, 1.0)))
-    summary["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in summary["halo_id_z0"]]
-    final_gc["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in final_gc["halo_id_z0"]]
-    output_counts = {key: int(value) for key, value in lookup["simulation_key"].value_counts().to_dict().items()}
-    #context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes["tng100_1_dark"]), "tng100_weight": tng100_weight}
-    context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes.get("tng100_1_dark", np.nan)), "tng100_weight": tng100_weight}
-    print(f"TNG volume normalisation: catalogue={TNG_CATALOGUE_ROOT}, manifest_counts={manifest_counts}, output_counts={output_counts}, V_TNG50={context['volume_tng50_cmpc3']:.12g} cMpc^3, V_TNG100={context['volume_tng100_cmpc3']:.12g} cMpc^3, w100={tng100_weight:.12g}.")
-
-    points = pd.read_csv(DATA_ROOT / "Juodzbalis+2026Fig2" / "juodzbalis2026_fig2_points.csv")
-    curves = pd.read_csv(DATA_ROOT / "Juodzbalis+2026Fig2" / "juodzbalis2026_fig2_curves.csv")
-    for column in ("r_pc", "r_err_low_pc", "r_err_high_pc", "v_km_s", "v_err_low_km_s", "v_err_high_km_s"):
-        points[column] = pd.to_numeric(points[column], errors="coerce")
-    for column in ("r_pc", "v_km_s"):
-        curves[column] = pd.to_numeric(curves[column], errors="coerce")
-    uv_calibrations = []
-    for uv_mode, uv_path in UV_MODEL_SPECS:
-        uv_table = pd.read_csv(uv_path, comment="#")
-        uv_table = uv_table.loc[:, list(UV_CALIBRATION_COLUMNS)].apply(pd.to_numeric, errors="coerce")
-        age_by_log = uv_table.sort_values("log10_age_gyr").drop_duplicates("log10_age_gyr")
-        age_axis = age_by_log["age_gyr"].to_numpy(dtype=float)
-        log_age_axis = age_by_log["log10_age_gyr"].to_numpy(dtype=float)
-        feh_axis = np.sort(uv_table["feh"].unique().astype(float))
-        sorted_uv = uv_table.sort_values(["log10_age_gyr", "feh"])
-        uv_calibrations.append({"path": uv_path.resolve(), "age_gyr": age_axis, "log10_age_gyr": log_age_axis, "feh": feh_axis, "m1450_grid": sorted_uv["M1450_AB_per_Msun"].to_numpy(dtype=float).reshape(len(log_age_axis), len(feh_axis)), "uv_mode": uv_mode, "age_min_gyr": float(age_axis[0]), "age_max_gyr": float(age_axis[-1]), "feh_min": float(feh_axis[0]), "feh_max": float(feh_axis[-1])})
-    selection_uv_calibration = uv_calibrations[0]
-
-    z_mask = np.isfinite(summary["redshift"]) & (np.abs(summary["redshift"] - 7.04) < FIG01_REDSHIFT_ATOL)
-    z_rows = summary.loc[z_mask].sort_values("halo_id_z0").reset_index(drop=True)
-    if z_rows.empty:
-        print("Kong&Li2026b Figs. 01-04 skipped: no saved rows satisfy the z=7.04 selection.")
-        return
-    deposit_path = out_dir / "depos.dat"
-    try:
-        deposit_table = _read_headered_whitespace_table(deposit_path)
-    except pd.errors.EmptyDataError:
-        deposit_table = pd.DataFrame()
-    if len(deposit_table):
-        for column in ("halo_id_z0", "bin_index"):
-            deposit_table[column] = _integer_values(deposit_table[column], f"{deposit_path} {column}", non_negative=True)
-        for column in ("lookback_time_gyr", "r_inner_kpc", "r_outer_kpc", "m_star_no_evo_msun", "m_star_with_evo_msun"):
-            deposit_table[column] = pd.to_numeric(deposit_table[column], errors="coerce")
-    # Exported deposit and GC times use lookback from z=0, including early runs.
-    final_age = Redshift2CosmicAge(0.0)
-    grouped = {} if not len(deposit_table) else {int(halo_id): group for halo_id, group in deposit_table.groupby("halo_id_z0", sort=True)}
-    deposit = {"halo_ids": [], "r_outer_kpc": [], "cumulative_mass_msun": [], "cumulative_formed_mass_msun": [], "missing_halo_ids": []}
-    for row in z_rows.itertuples(index=False):
-        halo_id = int(row.halo_id_z0)
-        if halo_id not in grouped:
-            deposit["missing_halo_ids"].append(halo_id)
+def BuildFig04BinnedDensity(*, OutDir, Data, Metadata, VolumeContext, EpisodesByHalo, SnapshotRedshifts):
+    """Integrate active, luminosity-selected MPB contributions over redshift shells."""
+    # Reuse the validated event reconstruction for nearby native snapshots in Fig. 05.
+    SnapshotData = Data.drop_duplicates("halo_id_z0")[["halo_id_z0", "volume_weight_tng50"]].merge(
+        pd.DataFrame({"redshift": SnapshotRedshifts}), how="cross",
+    )
+    SnapshotData["central_bh_mass_final_msun"] = 0.0
+    SnapshotData["OpenFuelingWindow"] = False
+    SnapshotTimes = np.asarray([Redshift2CosmicAge(z=float(Z), time_unit="Gyr") for Z in SnapshotRedshifts])
+    Events = pd.read_csv(Path(OutDir) / "central_events.csv", dtype={"halo_id_z0": str})
+    Required = ["halo_id_z0", "t_cosmic_gyr", "M_SMBH_current"]
+    if not set(Required).issubset(Events.columns):
+        raise ValueError("Fig. 04 requires central_events.csv with post-event BH states.")
+    Events["halo_id_z0"] = _integer_values(Events["halo_id_z0"], "Fig. 04 event halo IDs", non_negative=True)
+    for Name in Required[1:]:
+        Events[Name] = pd.to_numeric(Events[Name], errors="raise")
+    if (
+        not np.isfinite(Events[Required[1:]].to_numpy(dtype=float)).all()
+        or (Events[Required[1:]] < 0.0).any().any()
+        or not set(Events["halo_id_z0"]).issubset(set(Data["halo_id_z0"]))
+    ):
+        raise ValueError("Fig. 04 has invalid or unmatched central events.")
+    FinalZ = float(Metadata["final_redshift"])
+    FinalTime = float(Redshift2CosmicAge(z=FinalZ, time_unit="Gyr"))
+    EddingtonRatio = float(Metadata["Eddington"])
+    Efficiency = float(Metadata.get("Eddington_varepsilon", Eddington_varepsilon))
+    if not np.isfinite(Efficiency) or not 0.0 < Efficiency < 1.0:
+        raise ValueError("Fig. 04 requires a radiative efficiency between zero and one.")
+    GrowthRate = EddingtonRatio / (
+        Eddington_time_Gyr * Efficiency / (1.0 - Efficiency)
+        / (Eddington_varepsilon / (1.0 - Eddington_varepsilon))
+    )
+    # Standard unit-z bins; clip the lowest edge at the actual run termination.
+    BinEdges = np.r_[FinalZ, np.arange(math.floor(FinalZ) + 0.5, float(Data["redshift"].max()) + 0.51, 1.0)]
+    BinEdges = np.unique(BinEdges[BinEdges >= FinalZ])
+    if len(BinEdges) < 2:
+        raise ValueError("Fig. 04 needs a nonempty redshift interval above final_redshift.")
+    Requests = []
+    for Series, LogLMin in [("all", -np.inf), ("L44", 44.0), ("L45", 45.0)]:
+        for LowZ, HighZ in zip(BinEdges[:-1], BinEdges[1:]):
+            Requests.append({
+                "Series": Series, "RedshiftLow": LowZ, "RedshiftHigh": HighZ,
+                "redshift": 0.5 * (LowZ + HighZ), "LogLMin": LogLMin, "LogLMax": np.inf,
+                "NumberDensityCMpc3": 0.0,
+            })
+    Observed = pd.read_csv(DATA_ROOT / "AGN_LF/Akins+2025/COSMOS-Web_LRDs_bol_LF.dat", sep=r"\s+")
+    Centers = pd.to_numeric(Observed["logLbol"], errors="raise").to_numpy(dtype=float)
+    if len(Centers) < 2 or not np.isfinite(Centers).all() or np.any(np.diff(Centers) <= 0.0):
+        raise ValueError("Fig. 04 requires an increasing finite LF luminosity grid.")
+    BinWidth = float(Centers[1] - Centers[0])
+    if not np.allclose(np.diff(Centers), BinWidth, rtol=0.0, atol=1.0e-8):
+        raise ValueError("Fig. 04 requires regular observed luminosity bins.")
+    for LowZ, HighZ in [(5.0, 7.0), (7.0, 9.0)]:
+        if LowZ < BinEdges[0] or HighZ > BinEdges[-1]:
+            print(f"Fig. 04 omits the full Akins interval {LowZ:g}<z<{HighZ:g}: outside model display support.")
             continue
-        group = grouped[halo_id]
-        lookbacks = np.unique(np.sort(group["lookback_time_gyr"].to_numpy(dtype=float)))
-        target_lookback = float(row.deposit_sample_lookback_gyr) if np.isfinite(row.deposit_sample_lookback_gyr) else np.nan
-        if np.isfinite(target_lookback):
-            block_lookback = float(lookbacks[np.argmin(np.abs(lookbacks - target_lookback))])
+        Values = Observed[[f"logphi_z{LowZ:g}-{HighZ:g}_{Name}" for Name in ["med", "l68", "u68"]]].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+        Keep = np.isfinite(Values).all(axis=1) & np.all(Values != -99.0, axis=1)
+        if not Keep.any() or not np.allclose(np.diff(Centers[Keep]), BinWidth, rtol=0.0, atol=1.0e-8):
+            raise ValueError("Fig. 04 needs contiguous valid Akins LF bins.")
+        Values = Values[Keep]
+        if np.any(Values[:, 1] > Values[:, 0]) or np.any(Values[:, 2] < Values[:, 0]):
+            raise ValueError("Fig. 04 has inconsistent observed LF envelopes.")
+        Requests.append({
+            "Series": "Akins", "RedshiftLow": LowZ, "RedshiftHigh": HighZ,
+            "redshift": 0.5 * (LowZ + HighZ),
+            "LogLMin": float(Centers[Keep][0] - 0.5 * BinWidth),
+            "LogLMax": float(Centers[Keep][-1] + 0.5 * BinWidth),
+            "NumberDensityCMpc3": 0.0,
+            "ObservedDensityCMpc3": float(np.sum(10.0 ** Values[:, 0]) * BinWidth),
+            "ObservedEnvelopeLowCMpc3": float(np.sum(10.0 ** Values[:, 1]) * BinWidth),
+            "ObservedEnvelopeHighCMpc3": float(np.sum(10.0 ** Values[:, 2]) * BinWidth),
+        })
+    # Relative shell volumes only: distance normalization cancels in each ratio.
+    GridZ = np.linspace(0.0, BinEdges[-1], 32769)
+    InverseExpansion = 1.0 / np.sqrt(Omega_m0 * (1.0 + GridZ) ** 3 + Omega_Lambda0)
+    Distance = np.r_[0.0, np.cumsum(np.diff(GridZ) * (InverseExpansion[:-1] + InverseExpansion[1:]) / 2.0)]
+    GridTime = np.asarray([Redshift2CosmicAge(z=float(Z), time_unit="Gyr") for Z in GridZ])[::-1]
+    ShellAtTime = Distance[::-1] ** 3
+    EventGroups = {int(HaloId): Group for HaloId, Group in Events.groupby("halo_id_z0", sort=False)}
+    for HaloId, Group in Data.groupby("halo_id_z0"):
+        Episodes = np.asarray(EpisodesByHalo[int(HaloId)], dtype=float).reshape(-1, 2)
+        SnapshotMask = SnapshotData["halo_id_z0"].eq(HaloId)
+        SnapshotInWindow = np.zeros(len(SnapshotTimes), dtype=bool)
+        for StartGyr, EndGyr in Episodes:
+            SnapshotInWindow |= (SnapshotTimes >= StartGyr) & (SnapshotTimes < EndGyr)
+        SnapshotData.loc[SnapshotMask, "OpenFuelingWindow"] = SnapshotInWindow
+        Records = EventGroups.get(int(HaloId))
+        if Records is None or Records.empty:
+            if Group["PositiveCentralBH"].any():
+                raise ValueError(f"Fig. 04 is missing positive-center events for halo {HaloId}.")
+            continue
+        EventTimes = Records["t_cosmic_gyr"].to_numpy(dtype=float)
+        # Reconstruct masses and luminosity crossings from exported post-event masses.
+        EventMasses = Records["M_SMBH_current"].to_numpy(dtype=float)
+        # CSV order is the exported post-event order; the last tied row wins.
+        if np.any(np.diff(EventTimes) < 0.0) or np.any(np.diff(EventMasses) < 0.0) or EventTimes[-1] > FinalTime + 1.0e-10:
+            raise ValueError(f"Fig. 04 has inconsistent event history for halo {HaloId}.")
+        if len(Episodes):
+            ActiveEdges = np.r_[0.0, np.cumsum(Episodes[:, 1] - Episodes[:, 0])]
+            ActiveCoordinates = np.column_stack([ActiveEdges[:-1], ActiveEdges[1:]]).ravel()
+            ActiveAtEvents = np.interp(EventTimes, Episodes.ravel(), ActiveCoordinates)
         else:
-            target_z = float(row.deposit_sample_redshift) if np.isfinite(row.deposit_sample_redshift) else float(row.redshift)
-            block_z = np.asarray([CosmicAge2Redshift(final_age - float(value)) for value in lookbacks])
-            block_lookback = float(lookbacks[np.argmin(np.abs(block_z - target_z))])
-        block = group.loc[np.isclose(group["lookback_time_gyr"], block_lookback, rtol=0.0, atol=1.0e-8)].sort_values("bin_index")
-        deposit["halo_ids"].append(halo_id)
-        deposit["r_outer_kpc"].append(block["r_outer_kpc"].to_numpy(dtype=float))
-        deposit["cumulative_mass_msun"].append(np.cumsum(block["m_star_with_evo_msun"].to_numpy(dtype=float)))
-        deposit["cumulative_formed_mass_msun"].append(np.cumsum(block["m_star_no_evo_msun"].to_numpy(dtype=float)))
-    for key in ("halo_ids", "missing_halo_ids"):
-        deposit[key] = np.asarray(deposit[key], dtype=np.int64)
-    profile_radius = np.asarray([float(value[-1]) * 1.0e3 for value in deposit["r_outer_kpc"]], dtype=float)
-    all_halo_ids = _integer_values(deposit["halo_ids"], "Fig. 01 all-profile halo IDs", non_negative=True)
-    keep_profile = np.isfinite(profile_radius) & (profile_radius >= FIG01_MATCH_RADIUS_RANGE_PC[1])
-    eligible_ids = all_halo_ids[keep_profile]
-    insufficient_ids = all_halo_ids[~keep_profile]
-    eligible_z_rows = z_rows.loc[z_rows["halo_id_z0"].isin(eligible_ids)].reset_index(drop=True)
-    eligible_deposit = {"halo_ids": eligible_ids, "r_outer_kpc": [value for value, keep in zip(deposit["r_outer_kpc"], keep_profile) if keep], "cumulative_mass_msun": [value for value, keep in zip(deposit["cumulative_mass_msun"], keep_profile) if keep], "cumulative_formed_mass_msun": [value for value, keep in zip(deposit["cumulative_formed_mass_msun"], keep_profile) if keep]}
+            ActiveEdges = np.array([0.0])
+            ActiveAtEvents = np.zeros(len(EventTimes))
+        Times = np.concatenate((
+            np.asarray([Redshift2CosmicAge(z=float(Z), time_unit="Gyr") for Z in Group["redshift"]]),
+            SnapshotTimes,
+        ))
+        Latest = np.searchsorted(EventTimes, Times + 1.0e-10, side="right") - 1
+        Reconstructed = np.zeros(len(Times))
+        Valid = Latest >= 0
+        ActiveAtTimes = np.interp(Times, Episodes.ravel(), ActiveCoordinates) if len(Episodes) else np.zeros(len(Times))
+        Reconstructed[Valid] = EventMasses[Latest[Valid]] * np.exp(GrowthRate * np.maximum(0.0, ActiveAtTimes[Valid] - ActiveAtEvents[Latest[Valid]]))
+        if not np.allclose(Reconstructed[:len(Group)], Group["central_bh_mass_final_msun"].to_numpy(dtype=float), rtol=1.0e-6, atol=1.0e-6):
+            raise ValueError(f"Fig. 04 event/window reconstruction disagrees with saved masses for halo {HaloId}.")
+        SnapshotData.loc[SnapshotMask, "central_bh_mass_final_msun"] = Reconstructed[len(Group):]
+        if EddingtonRatio == 0.0 or not len(Episodes):
+            continue
+        Weight = float(Group["volume_weight_tng50"].iloc[0])
+        if not np.allclose(Group["volume_weight_tng50"], Weight, rtol=0.0, atol=0.0):
+            raise ValueError(f"Fig. 04 has inconsistent parent volume weights for halo {HaloId}.")
+        Crossings = {}
+        for LogL in {-np.inf, np.inf} | {Request[Name] for Request in Requests for Name in ["LogLMin", "LogLMax"]}:
+            Crossings[LogL] = FirstFig04ThresholdTime(
+                MassThreshold=0.0 if LogL == -np.inf else 10.0 ** LogL / (1.26e38 * EddingtonRatio),
+                EventTimes=EventTimes, EventMasses=EventMasses, ActiveAtEvents=ActiveAtEvents,
+                Episodes=Episodes, ActiveEdges=ActiveEdges, GrowthRate=GrowthRate,
+            ) if LogL != np.inf else np.inf
+        for Request in Requests:
+            Left = np.maximum(Episodes[:, 0], max(
+                Redshift2CosmicAge(z=float(Request["RedshiftHigh"]), time_unit="Gyr"), Crossings[Request["LogLMin"]],
+            ))
+            Right = np.minimum(Episodes[:, 1], min(
+                Redshift2CosmicAge(z=float(Request["RedshiftLow"]), time_unit="Gyr"), Crossings[Request["LogLMax"]],
+            ))
+            Keep = Right > Left
+            Shell = np.interp(Left[Keep], GridTime, ShellAtTime) - np.interp(Right[Keep], GridTime, ShellAtTime)
+            ShellVolume = np.interp(Request["RedshiftHigh"], GridZ, Distance ** 3) - np.interp(Request["RedshiftLow"], GridZ, Distance ** 3)
+            Request["NumberDensityCMpc3"] += Weight * float(Shell.sum()) / (float(VolumeContext["volume_tng50_cmpc3"]) * ShellVolume)
+    return pd.DataFrame(Requests), SnapshotData
 
-    background_by_halo, background_reasons = {}, {}
-    for halo_id in eligible_ids:
-        try:
-            lookup_row = lookup.loc[lookup["halo_id_z0"] == int(halo_id)].iloc[0]
-            tree_path = (TNG_FIXED_TREE_ROOT / str(lookup_row["fixed_tree_basename"]).strip()).resolve()
-            mpb_rows = np.asarray(read_haloevo_mpb(tree_path), dtype=float)
-            log_mass_bg, available_bg = _interpolate_mpb_logmh_at_redshift(mpb_rows, 7.04)
-            if int(available_bg) != 1:
-                raise ValueError("MPB cannot be interpolated to the target redshift")
-            halo_mass = float(10.0 ** float(log_mass_bg))
-            cosmic_time = np.asarray([Redshift2CosmicAge(float(value), time_unit="Gyr") for value in mpb_rows[:, 1]])
-            order = np.argsort(cosmic_time, kind="mergesort")
-            sorted_time, sorted_rows = cosmic_time[order], mpb_rows[order]
-            keep_time = np.r_[sorted_time[1:] != sorted_time[:-1], True]
-            unique_time, unique_spin = sorted_time[keep_time], sorted_rows[keep_time, 2:5]
-            target_time = float(Redshift2CosmicAge(7.04, time_unit="Gyr"))
-            spin = np.asarray([np.interp(target_time, unique_time, unique_spin[:, axis]) for axis in range(3)])
-            j_pc_kms = float(np.linalg.norm(spin) * 1.0e3 / ReducedH0)
-            effective_radius = float(calcRe(Mhalo_1e9Msun=halo_mass / 1.0e9, t_Gyr=target_time, j=j_pc_kms))
-            sersic_p, sersic_b = Sersic_coefs(FIG01_SERSIC_INDEX)
-            stellar_mass = float(Mstar_SMHM(halo_mass, 7.04, scatter=False))
-            #c_vir = float(10.0 ** 0.971 / ((halo_mass / 1.0e9) * ReducedH0 / 1.0e3) ** 0.094)
-            c_vir = halo_concn_IshiyamaP2021(Mhalo=halo_mass, z=7.04)
-            virial_radius = float(Rv(Mhalo=halo_mass, z=7.04))
-            background_by_halo[int(halo_id)] = {"halo_id_z0": int(halo_id), "tree_path": str(tree_path), "halo_mass_msun": halo_mass, "mstar_msun": stellar_mass, "r_e_kpc": effective_radius, "r_v_kpc": virial_radius, "r_s_kpc": virial_radius / c_vir, "c_vir": c_vir, "sersic_index": FIG01_SERSIC_INDEX, "sersic_p": float(sersic_p), "sersic_b": float(sersic_b), "j_pc_kms": j_pc_kms}
-        except (FileNotFoundError, OSError, RuntimeError, TypeError, ValueError, OverflowError, IndexError) as error:
-            background_reasons[int(halo_id)] = f"Fig. 01 background unavailable: {error}"
-    valid_background_ids = np.asarray(sorted(background_by_halo), dtype=np.int64)
-    background_keep = np.isin(eligible_ids, valid_background_ids)
-    background_excluded_ids = eligible_ids[~background_keep]
-    eligible_z_rows = eligible_z_rows.loc[eligible_z_rows["halo_id_z0"].isin(valid_background_ids)].reset_index(drop=True)
-    eligible_deposit = {**eligible_deposit, "halo_ids": eligible_ids[background_keep], "r_outer_kpc": [value for value, keep in zip(eligible_deposit["r_outer_kpc"], background_keep) if keep], "cumulative_mass_msun": [value for value, keep in zip(eligible_deposit["cumulative_mass_msun"], background_keep) if keep], "cumulative_formed_mass_msun": [value for value, keep in zip(eligible_deposit["cumulative_formed_mass_msun"], background_keep) if keep]}
-    print(f"Fig. 01/Fig. 04 profile filter: missing deposited profiles={len(deposit['missing_halo_ids'])} IDs={deposit['missing_halo_ids'].tolist()}; excluded {len(insufficient_ids)} halo(s) with profile coverage <{FIG01_MATCH_RADIUS_RANGE_PC[1]:.0f} pc; IDs={insufficient_ids.tolist()}; eligible profiles before background filter={len(eligible_ids)}.")
-    print(f"Fig. 01 background filter: fixed z = 7.04, N_S={FIG01_SERSIC_INDEX:.3g}, excluded {len(background_excluded_ids)} halo(s); IDs={background_excluded_ids.tolist()}; eligible velocity profiles={len(eligible_z_rows)}.")
-    score_table, best = score_fig01_candidate_haloes(eligible_z_rows, eligible_deposit, final_gc, selection_uv_calibration, background_by_halo)
-    fig01 = plot_fig01_rotation_curve(points, curves, eligible_z_rows, eligible_deposit, best, background_by_halo)
-    print(f"Fig. 01 z selection: N={len(eligible_z_rows)}, z range={float(np.min(eligible_z_rows['redshift'])):.3f}-{float(np.max(eligible_z_rows['redshift'])):.3f}.")
-    print(f"Fig. 01/Fig. 04 candidate pool: out_dir={out_dir}, metadata N_S={n_s:.3g}, Fig. 01 N_S={FIG01_SERSIC_INDEX:.3g}, eligible profiles={len(eligible_z_rows)}, finite rotation scores={int(np.isfinite(score_table['rotation_score']).sum())}, UV-faint candidates={int((np.isfinite(score_table['M_UV']) & (score_table['M_UV'] > QSO1_MUV_AB)).sum())}.")
-    print(f"Fig. 01 velocity model: deterministic SMHM, deposited stars, NFW halo, and Sérsic background at z = 7.04 with fixed N_S={FIG01_SERSIC_INDEX:.3g}; background exclusions={len(background_excluded_ids)}.")
-    print(f"UV selection mode: {selection_uv_calibration['uv_mode']}.")
-    for uv_calibration in uv_calibrations:
-        print(f"UV mode: {uv_calibration['uv_mode']}.")
-        print(f"UV table: {uv_calibration['path']} (age={uv_calibration['age_min_gyr']:.6g}-{uv_calibration['age_max_gyr']:.6g} Gyr, [Fe/H]={uv_calibration['feh_min']:.2f}-{uv_calibration['feh_max']:.2f}).")
-    print(f"Selected rotation-score halo: halo_id_z0={int(best['halo_id_z0'])}, z={float(best['redshift']):.3f}, MOKA3D RMS rotation score={float(best['rotation_score']):.4f} km/s over {int(best['rotation_n_points'])} radii, M_UV={float(best['M_UV']):.2f}, required M_UV>{QSO1_MUV_AB:.2f} (fainter), formed mass <{QSO1_NSC_APERTURE_PC:.1f} pc={float(best['formed_mass_6pc_msun']):.6g} Msun, weighted age={float(best['weighted_age_gyr']):.3f} Gyr, weighted [Fe/H]={float(best['weighted_feh']):.3f}, log10(M_NSC/Msun)={float(best['log10_nsc_mass']):.3f}, log10(M_SMBH_final/Msun)={float(best['log10_central_bh_mass']):.3f}.")
-    print(f"BH-mass results: selected NSC={float(best['nsc_mass_msun']):.6g} Msun (log10={float(best['log10_nsc_mass']):.4f}), central BH={float(best['central_bh_mass_msun']):.6g} Msun (log10={float(best['log10_central_bh_mass']):.4f}).")
-
-    aperture_table = estimate_uv_magnitude_apertures(deposit, final_gc, int(best["halo_id_z0"]), uv_calibrations)
-    fig02 = plot_fig02_uvmag(aperture_table)
-    fig03, inventory = plot_fig03_halo_distribution(summary, best)
-    FiguresToSave = [(fig01, FIGURE_01_FILENAME), (fig02, FIGURE_02_FILENAME), (fig03, FIGURE_03_FILENAME)]
-    selection = None
-    if final_redshift <= FIG04_TARGET_REDSHIFT and np.isclose(summary["redshift"], FIG04_TARGET_REDSHIFT, rtol=0.0, atol=FIG04_REDSHIFT_ROW_ATOL).any():
-        fig04, selection = plot_fig04_assembly(out_dir, summary, final_gc, context, score_table, best)
-        FiguresToSave.append((fig04, FIGURE_04_FILENAME))
+def BuildFig04AccretingBHDensity(*, OutDir, SummaryByZ, Metadata, VolumeContext):
+    """Keep snapshot rows for Fig. 05 and integrate shell averages for Fig. 04."""
+    if Metadata.get("accretion_mode") != "episodic":
+        raise ValueError("Fig. 04 requires episodic accretion metadata.")
+    EddingtonRatio = check_finite_non_negative(Metadata["Eddington"], name="Fig. 04 Eddington ratio")
+    DurationModel = Metadata.get("accretion_duration_model")
+    if "accretion_time" in Metadata:
+        AccretionTime = check_finite_positive(Metadata["accretion_time"], name="Fig. 04 accretion time")
     else:
-        print("Fig. 04 skipped: the required z=7 assembly summary is unavailable.")
-    for figure, filename in FiguresToSave:
-        path = plot_dir / filename
-        figure.savefig(path, dpi=STD_DPI, bbox_inches="tight")
-        plt.close(figure)
-        print(f"Saved {path}")
-    empty_redshifts = ", ".join(f"{float(value):.6g}" for value in inventory["empty_redshifts"])
-    missing_best = ", ".join(f"{float(value):.6g}" for value in inventory["best_halo_missing_redshifts"])
-    print(f"Fig. 03 halo distribution: plotted redshifts={len(inventory['redshifts'])}, excluded unavailable rows={inventory['excluded_unavailable_rows']}, empty redshifts=[{empty_redshifts}], bin width={FIG03_DISTR_BIN_WIDTH_DEX:.2f} dex, best halo_id_z0={inventory['best_halo_id_z0']}, best-halo track lines={len(inventory['best_halo_track'])}, missing best-halo redshifts=[{missing_best}].")
-    if selection is not None:
-        print("Fig. 04 assembly panels: " + ", ".join(f"{history['suite_label']} halo_id_z0={int(history['halo_id_z0'])} log10M_h,cat(z=7)={float(history['catalogue_log10_halo_mass']):.4f} raw-MPB-log10M_h(z=7)={float(history['main']['endpoint_log10_halo_mass']):.4f} N_sat={int(history['n_satellites'])}" for history in selection["histories"]))
-        if selection["rejected"]:
-            print("Fig. 04 discarded comparison candidates: " + ", ".join(str(item["halo_id_z0"]) for item in selection["rejected"]))
+        if DurationModel != "halo_dynamical_time":
+            raise ValueError("Fig. 04 requires accretion-time metadata; use matching code for older fixed-duration runs.")
+        AccretionTime = check_finite_positive(Metadata["accretion_dynamical_fraction"], name="Fig. 04 legacy dynamical-time fraction")
+        # Old fraction values above 1 must never be reinterpreted as fixed Myr.
+        if AccretionTime > 1.0:
+            raise ValueError("Fig. 04 legacy fractions above 1 require matching earlier code.")
+    if DurationModel != ("halo_dynamical_time" if AccretionTime <= 1.0 else "fixed_myr"):
+        raise ValueError("Fig. 04 accretion time disagrees with its duration model.")
+    VolumeCMpc3 = check_finite_positive(VolumeContext["volume_tng50_cmpc3"], name="Fig. 04 TNG50 volume")
+    Data = SummaryByZ[["halo_id_z0", "redshift", "central_bh_mass_final_msun", "volume_weight_tng50"]].copy()
+    if Data.empty or Data.duplicated(["halo_id_z0", "redshift"]).any():
+        raise ValueError("Fig. 04 needs nonempty, unique halo/redshift records.")
+    if (
+        not np.isfinite(Data[["redshift", "central_bh_mass_final_msun", "volume_weight_tng50"]].to_numpy(dtype=float)).all()
+        or (Data["redshift"] < 0.0).any()
+        or (Data["central_bh_mass_final_msun"] < 0.0).any()
+        or (Data["volume_weight_tng50"] <= 0.0).any()
+    ):
+        raise ValueError("Fig. 04 received invalid redshifts, central masses, or volume weights.")
+    TreeNames = VolumeContext["lookup"].set_index("halo_id_z0")["fixed_tree_basename"]
+    if not TreeNames.index.is_unique:
+        raise ValueError("Fig. 04 lookup contains duplicate parent halo IDs.")
+    FinalTimeGyr = float(Redshift2CosmicAge(z=float(Metadata["final_redshift"]), time_unit="Gyr"))
+    Data["OpenFuelingWindow"] = False
+    EpisodesByHalo = {}
+    SnapshotRedshifts = set()
+    for HaloId, Group in Data.groupby("halo_id_z0"):
+        # Full exact-ID rows retain the first progenitors, including triggers without GC draws.
+        TreeRows = read_haloevo_mpb(Path(Metadata["tree_dir"]) / TreeNames.loc[HaloId], KeepTreeIds=True)
+        SnapshotRedshifts.update(np.asarray(TreeRows[:, 5], dtype=float))
+        Episodes = BuildAccretionEpisodes(
+            TreeRows=TreeRows,
+            BranchId=fixed_tree_mpb_branch_id(TreeRows[:, 0], TreeRows[:, 3]),
+            P3=float(Metadata["p3"]),
+            FinalTimeGyr=FinalTimeGyr, AccretionTime=AccretionTime,
+        )
+        EpisodesByHalo[int(HaloId)] = Episodes
+        TimesGyr = np.asarray([Redshift2CosmicAge(z=float(Redshift), time_unit="Gyr") for Redshift in Group["redshift"]])
+        InWindow = np.zeros(len(Group), dtype=bool)
+        for StartGyr, EndGyr in Episodes:
+            # Half-open windows count overlaps once and exclude the instant fueling ends.
+            InWindow |= (TimesGyr >= StartGyr) & (TimesGyr < EndGyr)
+        Data.loc[Group.index, "OpenFuelingWindow"] = InWindow
+    Data["PositiveCentralBH"] = Data["central_bh_mass_final_msun"] > 0.0
+    Data["ActiveCentralBH"] = Data["OpenFuelingWindow"] & Data["PositiveCentralBH"] & (EddingtonRatio > 0.0)
+    Data["ActiveWeight"] = np.where(Data["ActiveCentralBH"], Data["volume_weight_tng50"], 0.0)
+    SnapshotRedshifts = sorted(
+        Z for Z in SnapshotRedshifts
+        if max(2.0, float(Data["redshift"].min())) <= Z <= min(10.0, float(Data["redshift"].max()))
+        and not np.isclose(Z, Data["redshift"].unique(), rtol=0.0, atol=1.0e-6).any()
+    )
+    Inventory, SnapshotData = BuildFig04BinnedDensity(
+        OutDir=OutDir, Data=Data, Metadata=Metadata,
+        VolumeContext=VolumeContext, EpisodesByHalo=EpisodesByHalo, SnapshotRedshifts=SnapshotRedshifts,
+    )
+    SnapshotData["PositiveCentralBH"] = SnapshotData["central_bh_mass_final_msun"] > 0.0
+    SnapshotData["ActiveCentralBH"] = SnapshotData["OpenFuelingWindow"] & SnapshotData["PositiveCentralBH"] & (EddingtonRatio > 0.0)
+    SnapshotData["ActiveWeight"] = np.where(SnapshotData["ActiveCentralBH"], SnapshotData["volume_weight_tng50"], 0.0)
+    return Inventory, pd.concat([Data, SnapshotData], ignore_index=True)
 
+def PlotFig04AccretingBHDensity(*, Inventory):
+    """Show volume-averaged activity above the displayed density floor."""
+    LRD = pd.read_csv(DATA_ROOT / "LRDdensity.csv")
+    Names = [
+        "x_value [dimensionless]", "x_lower_bound [dimensionless]", "x_upper_bound [dimensionless]",
+        "y_value [Mpc^-3]", "y_lower_bound [Mpc^-3]", "y_upper_bound [Mpc^-3]",
+    ]
+    if not set(Names + ["colour", "shape", "label", "SciX"]).issubset(LRD.columns):
+        raise ValueError("LRDdensity.csv has an unexpected schema.")
+    Values = LRD[Names].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+    if np.any(~np.isfinite(Values)) or np.any(Values < 0.0) or np.any(Values[:, 3] <= 0.0):
+        raise ValueError("LRD density coordinates must be finite and nonnegative, with positive densities.")
+    Markers = {
+        "filled circle": "o", "filled triangle up": "^", "cross": "x",
+        "filled hexagon": "h", "filled pentagon": "p", "filled square": "s",
+        "filled plus": "P", "filled diamond": "D", "filled triangle down": "v",
+    }
+    if not set(LRD["shape"]).issubset(Markers):
+        raise ValueError("Unknown LRD marker shape.")
+    Fig, Ax = plt.subplots(figsize=(12.0, 8.0))
+    for Series, Color, Label in [
+        ("all", "0.5", "All active MPB centers"),
+        ("L44", "#6a3d9a", r"Active MPBs, $L_{\rm bol}\geq10^{44}$ erg/s"),
+        ("L45", "#1b9e77", r"Active MPBs, $L_{\rm bol}\geq10^{45}$ erg/s"),
+    ]:
+        Curve = Inventory.loc[Inventory["Series"].eq(Series)].sort_values("RedshiftLow")
+        if not Curve.empty:
+            Ax.stairs(
+                Curve["NumberDensityCMpc3"].to_numpy(dtype=float),
+                np.r_[Curve["RedshiftLow"].to_numpy(dtype=float), float(Curve["RedshiftHigh"].iloc[-1])],
+                color=Color, linewidth=1.8, label=Label,
+            )
+    Seen = set()
+    for Row, (X, XLow, XHigh, Y, YLow, YHigh) in zip(LRD.itertuples(index=False), Values):
+        Label = str(getattr(Row, "label"))
+        Color = str(getattr(Row, "colour"))
+        Marker = Markers[str(getattr(Row, "shape"))]
+        XError = None
+        if XLow != 0.0 or XHigh != 0.0:
+            if not XLow <= X <= XHigh:
+                raise ValueError(f"Invalid redshift interval for {Label}.")
+            XError = np.asarray([[X - XLow], [XHigh - X]])
+        LowerLimit = "[lower limit]" in Label
+        UpperLimit = "[upper limit]" in Label
+        YError = None
+        if LowerLimit or UpperLimit:
+            YError = np.asarray([[0.35 * Y], [0.35 * Y]])
+        elif YLow != 0.0 or YHigh != 0.0:
+            if not YLow <= Y <= YHigh:
+                raise ValueError(f"Invalid density interval for {Label}.")
+            YError = np.asarray([[Y - YLow], [YHigh - Y]])
+        Ax.errorbar(
+            [X], [Y], xerr=XError, yerr=YError, fmt=Marker, color=Color,
+            markersize=4.0, elinewidth=0.7, capsize=1.5,
+            lolims=LowerLimit, uplims=UpperLimit,
+            label=Label if Label not in Seen else "_nolegend_",
+        )
+        Seen.add(Label)
+    # The positive display floor clips zeros without changing the density inventory.
+    Ax.set_yscale("log")
+    Ax.set_ylim(bottom=1.0e-8)
+    Ax.set_xlim(0.0, max(float(Values[:, 2].max()), float(Values[:, 0].max()), float(Inventory["RedshiftHigh"].max())) + 0.25)
+    Ax.set_xlabel(r"Redshift $z$")
+    Ax.set_ylabel(r"Number density $[{\rm cMpc}^{-3}]$")
+    Ax.set_title("Volume-averaged selected-MPB activity")
+    Ax.text(0.02, 0.98, "Luminosity cuts only; observed LRD selections differ", transform=Ax.transAxes, va="top", fontsize=11)
+    Ax.legend(loc="lower right", ncol=2, frameon=True, framealpha=0.85, fontsize=9)
+    Fig.tight_layout()
+    return Fig
 
-if __name__ == "__main__":
-    main()
+def PlotFig05AGNBolometricLF(*, ActiveRows, Metadata, VolumeCMpc3, PlotDir):
+    """Compare the activity-selected MPB sample with the compiled published AGN LFs."""
+    if not np.isfinite(VolumeCMpc3) or VolumeCMpc3 <= 0.0:
+        raise ValueError("Fig. 05 requires a positive reference volume.")
+    EddingtonRatio = check_finite_non_negative(Metadata["Eddington"], name="Fig. 05 Eddington ratio")
+    Observed = pd.read_csv(DATA_ROOT / "AGNbolLF.csv")
+    Required = [
+        "x_value [erg s^-1]", "x_lower_bound [erg s^-1]", "x_upper_bound [erg s^-1]",
+        "y_value [cMpc^-3 dex^-1]", "y_lower_bound [cMpc^-3 dex^-1]", "y_upper_bound [cMpc^-3 dex^-1]",
+        "colour", "shape", "label", "SciX",
+    ]
+    if Observed.columns.tolist() != Required or Observed.empty:
+        raise ValueError("Fig. 05 requires the ten-column AGNbolLF.csv schema and at least one row.")
+    # Labels encode either a single redshift or a range; exclude bins crossing below z=2.
+    RedshiftLower = pd.to_numeric(Observed["label"].str.extract(r"\|\s*(?:z\s*=\s*)?(\d+(?:\.\d+)?)", expand=False), errors="raise")
+    if RedshiftLower.isna().any():
+        raise ValueError("Fig. 05 requires an explicit redshift in every observation label.")
+    Observed = Observed.loc[RedshiftLower >= 2.0].copy()
+    print(f"Fig. 05 observations: retained={len(Observed)}, excluded below z=2={int((RedshiftLower < 2.0).sum())}.")
+    if Observed.empty:
+        raise ValueError("Fig. 05 has no observations entirely at z >= 2.")
+    Observed[Required[:6]] = Observed[Required[:6]].apply(pd.to_numeric, errors="raise")
+    Values = Observed[Required[:6]].to_numpy(dtype=float)
+    if not np.isfinite(Values).all() or np.any(Values < 0.0) or np.any(Values[:, [0, 3]] <= 0.0):
+        raise ValueError("Fig. 05 requires finite positive observations and nonnegative bounds.")
+    for Center, LowerBound, UpperBound in [(0, 1, 2), (3, 4, 5)]:
+        if np.any((Values[:, LowerBound] != 0.0) & (Values[:, LowerBound] > Values[:, Center])) or np.any(
+            (Values[:, UpperBound] != 0.0) & (Values[:, UpperBound] < Values[:, Center])
+        ):
+            raise ValueError("Fig. 05 has inconsistent absolute uncertainty bounds.")
+    if Observed[Required[6:]].isna().any().any() or Observed[Required[6:]].apply(
+        lambda Column: Column.astype(str).str.strip().eq("")
+    ).any().any():
+        raise ValueError("Fig. 05 requires marker styles, series labels, and source links.")
+    Samples = {}
+    # Include known bin edges when choosing the shared log-luminosity display range.
+    LogSamples = [np.log10(Values[:, :3][Values[:, :3] > 0.0])]
+    RedshiftNorm = mpl.colors.Normalize(vmin=2.0, vmax=10.0, clip=True)
+    for RequestedRedshift in range(2, 11):
+        Redshift = float(RequestedRedshift)
+        if RequestedRedshift in (3, 5):
+            # Short fueling windows can miss an integer z; use the closest populated snapshot.
+            NearbyRedshifts = ActiveRows.loc[
+                ActiveRows["ActiveCentralBH"] & (ActiveRows["central_bh_mass_final_msun"] > 0.0) & (EddingtonRatio > 0.0),
+                "redshift",
+            ].unique()
+            if len(NearbyRedshifts):
+                Redshift = float(min(NearbyRedshifts, key=lambda Z: (abs(Z - RequestedRedshift), Z)))
+            if Redshift != RequestedRedshift:
+                print(f"Fig. 05 requested z={RequestedRedshift:g}: using nearest populated output z={Redshift:.12g}.")
+        if Redshift in Samples:
+            print(f"Fig. 05 requested z={RequestedRedshift:g} shares an already plotted output z={Redshift:g}.")
+            continue
+        Rows = ActiveRows.loc[np.isclose(ActiveRows["redshift"], Redshift, rtol=0.0, atol=1.0e-6)]
+        if Rows.empty:
+            print(f"Fig. 05 z={Redshift:g} skipped: no saved halo rows.")
+            continue
+        if Rows["halo_id_z0"].duplicated().any():
+            raise ValueError(f"Fig. 05 needs unique saved halo rows at z={Redshift:g}.")
+        Mass = Rows["central_bh_mass_final_msun"].to_numpy(dtype=float)
+        Weight = Rows["volume_weight_tng50"].to_numpy(dtype=float)
+        if np.any(~np.isfinite(Mass)) or np.any(Mass < 0.0) or np.any(~np.isfinite(Weight)) or np.any(Weight <= 0.0):
+            raise ValueError("Fig. 05 has invalid masses or parent weights.")
+        Keep = Rows["ActiveCentralBH"].to_numpy(dtype=bool) & (Mass > 0.0) & (EddingtonRatio > 0.0)
+        LogL = np.log10(1.26e38) + np.log10(EddingtonRatio) + np.log10(Mass[Keep]) if EddingtonRatio > 0.0 else np.array([])
+        Samples[Redshift] = (LogL, Weight[Keep], int(len(Rows)), int(np.count_nonzero(Keep)))
+        LogSamples.append(LogL)
+    if not Samples:
+        print("Fig. 05 skipped: no saved halo rows at integer redshifts 2 through 10.")
+        return
+    AllLogL = np.concatenate(LogSamples)
+    if not np.isfinite(AllLogL).all():
+        raise ValueError("Fig. 05 contains non-finite luminosities.")
+    Lower = np.floor(float(AllLogL.min()) / 0.25) * 0.25
+    Upper = (np.floor(float(AllLogL.max()) / 0.25) + 1.0) * 0.25
+    Edges = np.arange(Lower, Upper + 0.125, 0.25)
+    Centers = 0.5 * (Edges[:-1] + Edges[1:])
+    Fig, Ax = plt.subplots(figsize=(16.0, 13.0), constrained_layout=True)
+    for Index, (Redshift, (LogL, Weight, Available, Active)) in enumerate(Samples.items()):
+        Counts = np.histogram(LogL, bins=Edges)[0]
+        Weighted = np.histogram(LogL, bins=Edges, weights=Weight)[0]
+        Phi = Weighted / (VolumeCMpc3 * np.diff(Edges))
+        if int(Counts.sum()) != Active or not np.isclose(np.sum(Phi * np.diff(Edges)), np.sum(Weight) / VolumeCMpc3):
+            raise ValueError("Fig. 05 lost active objects or failed density normalization.")
+        Ax.plot(Centers, np.where(Phi > 0.0, np.log10(np.where(Phi > 0.0, Phi, 1.0)), np.nan),
+                color=mpl.cm.jet(RedshiftNorm(Redshift)), linewidth=2.5, marker="o", markersize=5.0,
+                label=f"Active MPBs, z={Redshift:g}" + (" (no active BHs)" if Active == 0 else ""))
+        print(f"Fig. 05 z={Redshift:g}: saved={Available}, active={Active}, weighted={np.sum(Weight):.12g}, n={np.sum(Weight)/VolumeCMpc3:.12g}.")
+    Markers = {
+        "circle": "o", "square": "s", "diamond": "D", "triangle": "^", "triangle up": "^",
+        "triangle down": "v", "triangle left": "<", "triangle right": ">", "star": "*",
+        "cross": "x", "plus": "+", "pentagon": "p", "hexagon": "h",
+    }
+    for (Label, Colour, Shape), Group in Observed.groupby(["label", "colour", "shape"], sort=False):
+        # Keep provenance in the CSV; the legend needs only the source, redshift, and sample.
+        LabelParts = Label.split(" | ")
+        SampleLabel = LabelParts[2].split(";")[0] if len(LabelParts) > 2 else ""
+        if LabelParts[0] == "Ma+2026":
+            SampleLabel = "LRD candidates"
+        elif LabelParts[0] == "Matthee+2024":
+            SampleLabel = "Broad Halpha"
+        PlotLabel = " | ".join(LabelParts[:2]) + ("\n" + SampleLabel if SampleLabel else "")
+        # The TeX text font otherwise turns plain comparison and separator characters into other glyphs.
+        PlotLabel = PlotLabel.replace("|", r"$|$").replace("<", r"$<$").replace(">", r"$>$")
+        if not mpl.colors.is_color_like(Colour):
+            raise ValueError(f"Fig. 05 has an invalid observation colour: {Colour}.")
+        Shape = Shape.lower().strip()
+        IsOpen = Shape.startswith("open ")
+        Marker = Shape.removeprefix("open ").removeprefix("filled ")
+        Data = Group.sort_values(Required[0])[Required[:6]].to_numpy(dtype=float)
+        LogX, LogY = np.log10(Data[:, 0]), np.log10(Data[:, 3])
+        if Shape in ("solid line", "dashed line"):
+            Ax.plot(LogX, LogY, color=Colour, linestyle="-" if Shape == "solid line" else "--", label=PlotLabel)
+            Complete = (Data[:, 4] > 0.0) & (Data[:, 5] > 0.0)
+            Ax.fill_between(LogX, np.log10(np.where(Complete, Data[:, 4], np.nan)),
+                            np.log10(np.where(Complete, Data[:, 5], np.nan)), color=Colour, alpha=0.12)
+            print(f"Fig. 05 observations {Label}: {len(Data)} curve samples.")
+            continue
+        if Marker not in Markers:
+            raise ValueError(f"Fig. 05 has an unsupported observation shape: {Shape}.")
+        for Index, (X, XL, XU, Y, YL, YU) in enumerate(Data):
+            LogXValue, LogYValue = np.log10(X), np.log10(Y)
+            # Zero denotes an unavailable endpoint; a true-zero case is also tagged in the CSV label.
+            XErr = [[LogXValue - np.log10(XL)], [np.log10(XU) - LogXValue]] if XL > 0.0 and XU > 0.0 else None
+            YErr = [[LogYValue - np.log10(YL)], [np.log10(YU) - LogYValue]] if YL > 0.0 and YU > 0.0 else None
+            Ax.errorbar(LogXValue, LogYValue, xerr=XErr, yerr=YErr, fmt=Markers[Marker], color=Colour,
+                        markerfacecolor="none" if IsOpen else Colour, markersize=4, capsize=2, alpha=0.35,
+                        label=PlotLabel if Index == 0 else "_nolegend_")
+            # Retain a known arm even when the opposite endpoint is unavailable.
+            for Endpoint in ([XL, XU] if XErr is None else []):
+                if Endpoint > 0.0:
+                    Ax.plot([LogXValue, np.log10(Endpoint)], [LogYValue, LogYValue], color=Colour, linewidth=1, alpha=0.35)
+            for Endpoint in ([YL, YU] if YErr is None else []):
+                if Endpoint > 0.0:
+                    Ax.plot([LogXValue, LogXValue], [LogYValue, np.log10(Endpoint)], color=Colour, linewidth=1, alpha=0.35)
+            if "[upper limit]" in Label or "[lower limit]" in Label:
+                # This is a visual limit indicator, not an invented uncertainty interval.
+                Direction = -1.0 if "[upper limit]" in Label else 1.0
+                Ax.annotate("", xy=(LogXValue, LogYValue + 0.25 * Direction), xytext=(LogXValue, LogYValue),
+                            arrowprops={"arrowstyle": "->", "color": Colour, "linewidth": 1.0, "alpha": 0.35})
+        print(f"Fig. 05 observations {Label}: {len(Data)} points.")
+    Ax.set_xlim(Edges[0], Edges[-1])
+    # This axis stores log10(Phi), so -8 is the requested density floor of 1e-8.
+    Ax.set_ylim(bottom=-8.0)
+    Ax.set_xlabel(r"$\log_{10}(L_{\rm bol}/[{\rm erg\,s^{-1}}])$")
+    Ax.set_ylabel(r"$\log_{10}(\Phi/[{\rm cMpc^{-3}\,dex^{-1}}])$")
+    # A figure-level bottom legend preserves the plotting width and includes every series.
+    Handles, Labels = Ax.get_legend_handles_labels()
+    LegendEntries = dict(zip(Labels, Handles))
+    Fig.legend(LegendEntries.values(), LegendEntries.keys(), frameon=False, fontsize=11,
+               ncol=6, mode="expand", loc="outside lower center", columnspacing=2.0, labelspacing=0.7)
+    Ax.grid(alpha=0.2)
+    RedshiftBar = Fig.colorbar(mpl.cm.ScalarMappable(norm=RedshiftNorm, cmap=mpl.cm.jet), ax=Ax)
+    RedshiftBar.set_label(r"Redshift $z$")
+    RedshiftBar.set_ticks(np.arange(2.0, 10.1, 1.0))
+    SaveFigure(Fig=Fig, Path=PlotDir / "Fig.05_AGN_bolometric_LF.pdf")
+
+parser = argparse.ArgumentParser(description="Plot Kong et al. 2027 suite b (rotation, UV-aperture, halo-distribution, assembly, accreting BH density, and AGN bolometric LF figures) from one High-z SMBH Seeds output directory.")
+parser.add_argument("--out_dir", type=Path, required=True, help="Model output directory.")
+parser.add_argument("--plot-dir", type=Path, default=None, help="Output plot directory. Default: <out_dir>/_plots_Kong+2027b.")
+args = parser.parse_args()
+out_dir = args.out_dir.resolve()
+plot_dir = args.plot_dir.resolve() if args.plot_dir is not None else out_dir / "_plots_Kong+2027b"
+plot_dir.mkdir(parents=True, exist_ok=True)
+
+with (out_dir / "run_metadata.json").open("r", encoding="utf-8") as handle:
+    metadata = json.load(handle)
+n_s = float(metadata["N_S"])
+final_redshift = check_finite_non_negative(metadata.get("final_redshift", 0.0), name="Run final redshift")
+summary = pd.read_csv(out_dir / "haloSummaryByZ.csv", dtype=str).rename(columns={
+    "hid_z0": "halo_id_z0", "z_out": "redshift", "logMh_z_msun": "log10_halo_mass_at_redshift",
+    "M_NSC": "nsc_mass_msun", "M_SMBH_init": "central_bh_mass_init_msun", "M_SMBH_final": "central_bh_mass_final_msun",
+    "z_depos_sampled": "deposit_sample_redshift", "lookback_depos_sampled_gyr": "deposit_sample_lookback_gyr",
+})
+summary["halo_id_z0"] = _integer_values(summary["halo_id_z0"], "haloSummaryByZ halo IDs", non_negative=True)
+for column in summary.columns:
+    if column != "halo_id_z0":
+        summary[column] = pd.to_numeric(summary[column], errors="coerce")
+available = summary["halo_mass_available"].to_numpy(dtype=float) == 1.0
+log_mass = summary["log10_halo_mass_at_redshift"].to_numpy(dtype=float)
+summary["halo_mass_at_redshift_msun"] = np.where(available & np.isfinite(log_mass), np.power(10.0, log_mass), np.nan)
+summary["mstar_z_smhm_msun"] = np.asarray([Mstar_SMHM(float(mass), float(redshift), scatter=False) if np.isfinite(mass) and mass > 0.0 and np.isfinite(redshift) and redshift >= 0.0 else np.nan for mass, redshift in zip(summary["halo_mass_at_redshift_msun"], summary["redshift"])])
+final_gc = _read_headered_whitespace_table(out_dir / "finalGCs.dat")
+for column in ("halo_id_z0", "gc_index_halo", "status"):
+    if column in final_gc:
+        final_gc[column] = _integer_values(final_gc[column], f"finalGCs {column}", non_negative=column != "status")
+for column in final_gc.columns:
+    if column not in ("halo_id_z0", "gc_index_halo", "status"):
+        final_gc[column] = pd.to_numeric(final_gc[column], errors="coerce")
+
+with (TNG_CATALOGUE_ROOT / TNG_TARGET_METADATA_FILENAME).open("r", encoding="utf-8") as handle:
+    catalogue_metadata = json.load(handle)
+volumes = catalogue_metadata["full_box_selection"]["volume_physical_cmpc3"]
+#tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"])
+tng100_weight = float(volumes["tng50_1_dark"] / volumes["tng100_1_dark"]) if "tng100_1_dark" in volumes else np.nan
+manifest = pd.read_csv(TNG_CATALOGUE_ROOT / TNG_TARGET_MANIFEST_FILENAME, dtype=str)
+#manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark", "tng100_1_dark")}
+manifest_counts = {key: int((manifest["simulation_key"] == key).sum()) for key in ("tng50_1_dark")}
+lookup = pd.read_csv(out_dir / TNG_TREE_LOOKUP_FILENAME, dtype=str).rename(columns={"hid_z0": "halo_id_z0"})
+lookup["halo_id_z0"] = _integer_values(lookup["halo_id_z0"], "TNG halo-tree lookup IDs", non_negative=True)
+lookup["simulation_key"] = lookup["simulation_key"].astype(str).str.strip()
+lookup["fixed_tree_basename"] = lookup["fixed_tree_basename"].astype(str).str.strip()
+lookup_ids = lookup["halo_id_z0"].to_numpy(dtype=np.int64)
+weight_by_halo = dict(zip(lookup_ids, np.where(lookup["simulation_key"].eq("tng100_1_dark"), tng100_weight, 1.0)))
+summary["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in summary["halo_id_z0"]]
+final_gc["volume_weight_tng50"] = [float(weight_by_halo[int(value)]) for value in final_gc["halo_id_z0"]]
+output_counts = {key: int(value) for key, value in lookup["simulation_key"].value_counts().to_dict().items()}
+#context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes["tng100_1_dark"]), "tng100_weight": tng100_weight}
+context = {"lookup": lookup, "manifest_counts": manifest_counts, "output_counts": output_counts, "volume_tng50_cmpc3": float(volumes["tng50_1_dark"]), "volume_tng100_cmpc3": float(volumes.get("tng100_1_dark", np.nan)), "tng100_weight": tng100_weight}
+print(f"TNG volume normalisation: catalogue={TNG_CATALOGUE_ROOT}, manifest_counts={manifest_counts}, output_counts={output_counts}, V_TNG50={context['volume_tng50_cmpc3']:.12g} cMpc^3, V_TNG100={context['volume_tng100_cmpc3']:.12g} cMpc^3, w100={tng100_weight:.12g}.")
+
+# These population plots use all available redshifts, before the QSO1-only cuts.
+if metadata.get("accretion_mode") == "episodic":
+    Inventory04, ActiveCentralBHRows = BuildFig04AccretingBHDensity(
+        OutDir=out_dir, SummaryByZ=summary, Metadata=metadata, VolumeContext=context,
+    )
+    Fig04 = PlotFig04AccretingBHDensity(Inventory=Inventory04)
+    for Row04 in Inventory04.itertuples(index=False):
+        print(
+            f"Fig. 04 {Row04.Series}, {Row04.RedshiftLow:g}<z<{Row04.RedshiftHigh:g}: "
+            f"logL=[{Row04.LogLMin:g}, {Row04.LogLMax:g}), "
+            f"volume-averaged selected-MPB contribution={Row04.NumberDensityCMpc3:.12g} cMpc^-3."
+        )
+    SaveFigure(Fig=Fig04, Path=plot_dir / "Fig.04_AccretingBH_density.pdf")
+else:
+    print("Fig. 04 skipped: episodic accretion metadata is required.")
+    ActiveCentralBHRows = summary[[
+        "halo_id_z0", "redshift", "central_bh_mass_final_msun", "volume_weight_tng50",
+    ]].copy()
+    ActiveCentralBHRows["ActiveCentralBH"] = (
+        ActiveCentralBHRows["central_bh_mass_final_msun"].gt(0.0)
+        & (check_finite_non_negative(metadata["Eddington"], name="Model Eddington ratio") > 0.0)
+    )
+PlotFig05AGNBolometricLF(
+    ActiveRows=ActiveCentralBHRows, Metadata=metadata,
+    VolumeCMpc3=float(context["volume_tng50_cmpc3"]), PlotDir=plot_dir,
+)
+
+if final_redshift > 7.04:
+    print("Kong+2027b Figs. 01-04 skipped: the required z=7.04 selection has not been reached.")
+    sys.exit(0)
+
+points = pd.read_csv(DATA_ROOT / "Juodzbalis+2026Fig2" / "juodzbalis2026_fig2_points.csv")
+curves = pd.read_csv(DATA_ROOT / "Juodzbalis+2026Fig2" / "juodzbalis2026_fig2_curves.csv")
+for column in ("r_pc", "r_err_low_pc", "r_err_high_pc", "v_km_s", "v_err_low_km_s", "v_err_high_km_s"):
+    points[column] = pd.to_numeric(points[column], errors="coerce")
+for column in ("r_pc", "v_km_s"):
+    curves[column] = pd.to_numeric(curves[column], errors="coerce")
+uv_calibrations = []
+for uv_mode, uv_path in UV_MODEL_SPECS:
+    uv_table = pd.read_csv(uv_path, comment="#")
+    uv_table = uv_table.loc[:, list(UV_CALIBRATION_COLUMNS)].apply(pd.to_numeric, errors="coerce")
+    age_by_log = uv_table.sort_values("log10_age_gyr").drop_duplicates("log10_age_gyr")
+    age_axis = age_by_log["age_gyr"].to_numpy(dtype=float)
+    log_age_axis = age_by_log["log10_age_gyr"].to_numpy(dtype=float)
+    feh_axis = np.sort(uv_table["feh"].unique().astype(float))
+    sorted_uv = uv_table.sort_values(["log10_age_gyr", "feh"])
+    uv_calibrations.append({"path": uv_path.resolve(), "age_gyr": age_axis, "log10_age_gyr": log_age_axis, "feh": feh_axis, "m1450_grid": sorted_uv["M1450_AB_per_Msun"].to_numpy(dtype=float).reshape(len(log_age_axis), len(feh_axis)), "uv_mode": uv_mode, "age_min_gyr": float(age_axis[0]), "age_max_gyr": float(age_axis[-1]), "feh_min": float(feh_axis[0]), "feh_max": float(feh_axis[-1])})
+selection_uv_calibration = uv_calibrations[0]
+
+z_mask = np.isfinite(summary["redshift"]) & (np.abs(summary["redshift"] - 7.04) < FIG01_REDSHIFT_ATOL)
+z_rows = summary.loc[z_mask].sort_values("halo_id_z0").reset_index(drop=True)
+if z_rows.empty:
+    print("Kong+2027b Figs. 01-04 skipped: no saved rows satisfy the z=7.04 selection.")
+    sys.exit(0)
+deposit_path = out_dir / "depos.dat"
+try:
+    deposit_table = _read_headered_whitespace_table(deposit_path)
+except pd.errors.EmptyDataError:
+    deposit_table = pd.DataFrame()
+if len(deposit_table):
+    for column in ("halo_id_z0", "bin_index"):
+        deposit_table[column] = _integer_values(deposit_table[column], f"{deposit_path} {column}", non_negative=True)
+    for column in ("lookback_time_gyr", "r_inner_kpc", "r_outer_kpc", "m_star_no_evo_msun", "m_star_with_evo_msun"):
+        deposit_table[column] = pd.to_numeric(deposit_table[column], errors="coerce")
+# Exported deposit and GC times use lookback from z=0, including early runs.
+final_age = Redshift2CosmicAge(0.0)
+grouped = {} if not len(deposit_table) else {int(halo_id): group for halo_id, group in deposit_table.groupby("halo_id_z0", sort=True)}
+deposit = {"halo_ids": [], "r_outer_kpc": [], "cumulative_mass_msun": [], "cumulative_formed_mass_msun": [], "missing_halo_ids": []}
+for row in z_rows.itertuples(index=False):
+    halo_id = int(row.halo_id_z0)
+    if halo_id not in grouped:
+        deposit["missing_halo_ids"].append(halo_id)
+        continue
+    group = grouped[halo_id]
+    lookbacks = np.unique(np.sort(group["lookback_time_gyr"].to_numpy(dtype=float)))
+    target_lookback = float(row.deposit_sample_lookback_gyr) if np.isfinite(row.deposit_sample_lookback_gyr) else np.nan
+    if np.isfinite(target_lookback):
+        block_lookback = float(lookbacks[np.argmin(np.abs(lookbacks - target_lookback))])
+    else:
+        target_z = float(row.deposit_sample_redshift) if np.isfinite(row.deposit_sample_redshift) else float(row.redshift)
+        block_z = np.asarray([CosmicAge2Redshift(final_age - float(value)) for value in lookbacks])
+        block_lookback = float(lookbacks[np.argmin(np.abs(block_z - target_z))])
+    block = group.loc[np.isclose(group["lookback_time_gyr"], block_lookback, rtol=0.0, atol=1.0e-8)].sort_values("bin_index")
+    deposit["halo_ids"].append(halo_id)
+    deposit["r_outer_kpc"].append(block["r_outer_kpc"].to_numpy(dtype=float))
+    deposit["cumulative_mass_msun"].append(np.cumsum(block["m_star_with_evo_msun"].to_numpy(dtype=float)))
+    deposit["cumulative_formed_mass_msun"].append(np.cumsum(block["m_star_no_evo_msun"].to_numpy(dtype=float)))
+for key in ("halo_ids", "missing_halo_ids"):
+    deposit[key] = np.asarray(deposit[key], dtype=np.int64)
+profile_radius = np.asarray([float(value[-1]) * 1.0e3 for value in deposit["r_outer_kpc"]], dtype=float)
+all_halo_ids = _integer_values(deposit["halo_ids"], "Fig. 01 all-profile halo IDs", non_negative=True)
+keep_profile = np.isfinite(profile_radius) & (profile_radius >= FIG01_MATCH_RADIUS_RANGE_PC[1])
+eligible_ids = all_halo_ids[keep_profile]
+insufficient_ids = all_halo_ids[~keep_profile]
+eligible_z_rows = z_rows.loc[z_rows["halo_id_z0"].isin(eligible_ids)].reset_index(drop=True)
+eligible_deposit = {"halo_ids": eligible_ids, "r_outer_kpc": [value for value, keep in zip(deposit["r_outer_kpc"], keep_profile) if keep], "cumulative_mass_msun": [value for value, keep in zip(deposit["cumulative_mass_msun"], keep_profile) if keep], "cumulative_formed_mass_msun": [value for value, keep in zip(deposit["cumulative_formed_mass_msun"], keep_profile) if keep]}
+
+background_by_halo, background_reasons = {}, {}
+for halo_id in eligible_ids:
+    try:
+        lookup_row = lookup.loc[lookup["halo_id_z0"] == int(halo_id)].iloc[0]
+        tree_path = (TNG_FIXED_TREE_ROOT / str(lookup_row["fixed_tree_basename"]).strip()).resolve()
+        mpb_rows = np.asarray(read_haloevo_mpb(tree_path), dtype=float)
+        log_mass_bg, available_bg = _interpolate_mpb_logmh_at_redshift(mpb_rows, 7.04)
+        if int(available_bg) != 1:
+            raise ValueError("MPB cannot be interpolated to the target redshift")
+        halo_mass = float(10.0 ** float(log_mass_bg))
+        cosmic_time = np.asarray([Redshift2CosmicAge(float(value), time_unit="Gyr") for value in mpb_rows[:, 1]])
+        order = np.argsort(cosmic_time, kind="mergesort")
+        sorted_time, sorted_rows = cosmic_time[order], mpb_rows[order]
+        keep_time = np.r_[sorted_time[1:] != sorted_time[:-1], True]
+        unique_time, unique_spin = sorted_time[keep_time], sorted_rows[keep_time, 2:5]
+        target_time = float(Redshift2CosmicAge(7.04, time_unit="Gyr"))
+        spin = np.asarray([np.interp(target_time, unique_time, unique_spin[:, axis]) for axis in range(3)])
+        j_pc_kms = float(np.linalg.norm(spin) * 1.0e3 / ReducedH0)
+        effective_radius = float(calcRe(Mhalo_1e9Msun=halo_mass / 1.0e9, t_Gyr=target_time, j=j_pc_kms))
+        sersic_p, sersic_b = Sersic_coefs(FIG01_SERSIC_INDEX)
+        stellar_mass = float(Mstar_SMHM(halo_mass, 7.04, scatter=False))
+        #c_vir = float(10.0 ** 0.971 / ((halo_mass / 1.0e9) * ReducedH0 / 1.0e3) ** 0.094)
+        c_vir = halo_concn_IshiyamaP2021(Mhalo=halo_mass, z=7.04)
+        virial_radius = float(Rv(Mhalo=halo_mass, z=7.04))
+        background_by_halo[int(halo_id)] = {"halo_id_z0": int(halo_id), "tree_path": str(tree_path), "halo_mass_msun": halo_mass, "mstar_msun": stellar_mass, "r_e_kpc": effective_radius, "r_v_kpc": virial_radius, "r_s_kpc": virial_radius / c_vir, "c_vir": c_vir, "sersic_index": FIG01_SERSIC_INDEX, "sersic_p": float(sersic_p), "sersic_b": float(sersic_b), "j_pc_kms": j_pc_kms}
+    except (FileNotFoundError, OSError, RuntimeError, TypeError, ValueError, OverflowError, IndexError) as error:
+        background_reasons[int(halo_id)] = f"Fig. 01 background unavailable: {error}"
+valid_background_ids = np.asarray(sorted(background_by_halo), dtype=np.int64)
+background_keep = np.isin(eligible_ids, valid_background_ids)
+background_excluded_ids = eligible_ids[~background_keep]
+eligible_z_rows = eligible_z_rows.loc[eligible_z_rows["halo_id_z0"].isin(valid_background_ids)].reset_index(drop=True)
+eligible_deposit = {**eligible_deposit, "halo_ids": eligible_ids[background_keep], "r_outer_kpc": [value for value, keep in zip(eligible_deposit["r_outer_kpc"], background_keep) if keep], "cumulative_mass_msun": [value for value, keep in zip(eligible_deposit["cumulative_mass_msun"], background_keep) if keep], "cumulative_formed_mass_msun": [value for value, keep in zip(eligible_deposit["cumulative_formed_mass_msun"], background_keep) if keep]}
+print(f"Fig. 01/Fig. 04 profile filter: missing deposited profiles={len(deposit['missing_halo_ids'])} IDs={deposit['missing_halo_ids'].tolist()}; excluded {len(insufficient_ids)} halo(s) with profile coverage <{FIG01_MATCH_RADIUS_RANGE_PC[1]:.0f} pc; IDs={insufficient_ids.tolist()}; eligible profiles before background filter={len(eligible_ids)}.")
+print(f"Fig. 01 background filter: fixed z = 7.04, N_S={FIG01_SERSIC_INDEX:.3g}, excluded {len(background_excluded_ids)} halo(s); IDs={background_excluded_ids.tolist()}; eligible velocity profiles={len(eligible_z_rows)}.")
+score_table, best = score_fig01_candidate_haloes(eligible_z_rows, eligible_deposit, final_gc, selection_uv_calibration, background_by_halo)
+fig01 = plot_fig01_rotation_curve(points, curves, eligible_z_rows, eligible_deposit, best, background_by_halo)
+print(f"Fig. 01 z selection: N={len(eligible_z_rows)}, z range={float(np.min(eligible_z_rows['redshift'])):.3f}-{float(np.max(eligible_z_rows['redshift'])):.3f}.")
+print(f"Fig. 01/Fig. 04 candidate pool: out_dir={out_dir}, metadata N_S={n_s:.3g}, Fig. 01 N_S={FIG01_SERSIC_INDEX:.3g}, eligible profiles={len(eligible_z_rows)}, finite rotation scores={int(np.isfinite(score_table['rotation_score']).sum())}, UV-faint candidates={int((np.isfinite(score_table['M_UV']) & (score_table['M_UV'] > QSO1_MUV_AB)).sum())}.")
+print(f"Fig. 01 velocity model: deterministic SMHM, deposited stars, NFW halo, and Sérsic background at z = 7.04 with fixed N_S={FIG01_SERSIC_INDEX:.3g}; background exclusions={len(background_excluded_ids)}.")
+print(f"UV selection mode: {selection_uv_calibration['uv_mode']}.")
+for uv_calibration in uv_calibrations:
+    print(f"UV mode: {uv_calibration['uv_mode']}.")
+    print(f"UV table: {uv_calibration['path']} (age={uv_calibration['age_min_gyr']:.6g}-{uv_calibration['age_max_gyr']:.6g} Gyr, [Fe/H]={uv_calibration['feh_min']:.2f}-{uv_calibration['feh_max']:.2f}).")
+print(f"Selected rotation-score halo: halo_id_z0={int(best['halo_id_z0'])}, z={float(best['redshift']):.3f}, MOKA3D RMS rotation score={float(best['rotation_score']):.4f} km/s over {int(best['rotation_n_points'])} radii, M_UV={float(best['M_UV']):.2f}, required M_UV>{QSO1_MUV_AB:.2f} (fainter), formed mass <{QSO1_NSC_APERTURE_PC:.1f} pc={float(best['formed_mass_6pc_msun']):.6g} Msun, weighted age={float(best['weighted_age_gyr']):.3f} Gyr, weighted [Fe/H]={float(best['weighted_feh']):.3f}, log10(M_NSC/Msun)={float(best['log10_nsc_mass']):.3f}, log10(M_SMBH_final/Msun)={float(best['log10_central_bh_mass']):.3f}.")
+print(f"BH-mass results: selected NSC={float(best['nsc_mass_msun']):.6g} Msun (log10={float(best['log10_nsc_mass']):.4f}), central BH={float(best['central_bh_mass_msun']):.6g} Msun (log10={float(best['log10_central_bh_mass']):.4f}).")
+
+aperture_table = estimate_uv_magnitude_apertures(deposit, final_gc, int(best["halo_id_z0"]), uv_calibrations)
+fig02 = plot_fig02_uvmag(aperture_table)
+fig03, inventory = plot_fig03_halo_distribution(summary, best)
+FiguresToSave = [(fig01, FIGURE_01_FILENAME), (fig02, FIGURE_02_FILENAME), (fig03, FIGURE_03_FILENAME)]
+selection = None
+if final_redshift <= FIG04_TARGET_REDSHIFT and np.isclose(summary["redshift"], FIG04_TARGET_REDSHIFT, rtol=0.0, atol=FIG04_REDSHIFT_ROW_ATOL).any():
+    fig04, selection = plot_fig04_assembly(out_dir, summary, final_gc, context, score_table, best)
+    FiguresToSave.append((fig04, FIGURE_04_FILENAME))
+else:
+    print("Fig. 04 skipped: the required z=7 assembly summary is unavailable.")
+for figure, filename in FiguresToSave:
+    path = plot_dir / filename
+    figure.savefig(path, dpi=STD_DPI, bbox_inches="tight")
+    plt.close(figure)
+    print(f"Saved {path}")
+empty_redshifts = ", ".join(f"{float(value):.6g}" for value in inventory["empty_redshifts"])
+missing_best = ", ".join(f"{float(value):.6g}" for value in inventory["best_halo_missing_redshifts"])
+print(f"Fig. 03 halo distribution: plotted redshifts={len(inventory['redshifts'])}, excluded unavailable rows={inventory['excluded_unavailable_rows']}, empty redshifts=[{empty_redshifts}], bin width={FIG03_DISTR_BIN_WIDTH_DEX:.2f} dex, best halo_id_z0={inventory['best_halo_id_z0']}, best-halo track lines={len(inventory['best_halo_track'])}, missing best-halo redshifts=[{missing_best}].")
+if selection is not None:
+    print("Fig. 04 assembly panels: " + ", ".join(f"{history['suite_label']} halo_id_z0={int(history['halo_id_z0'])} log10M_h,cat(z=7)={float(history['catalogue_log10_halo_mass']):.4f} raw-MPB-log10M_h(z=7)={float(history['main']['endpoint_log10_halo_mass']):.4f} N_sat={int(history['n_satellites'])}" for history in selection["histories"]))
+    if selection["rejected"]:
+        print("Fig. 04 discarded comparison candidates: " + ", ".join(str(item["halo_id_z0"]) for item in selection["rejected"]))
+

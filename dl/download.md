@@ -6,7 +6,7 @@ The default data directory is `/lingshan/disk3/subonan/TNG50+100-1-Dark`. Every 
 
 The target collection is now full-box for both simulations. TNG50-1-Dark contributes every eligible z = 0 group satisfying $M_{\rm halo} > 10^{10}\,M_\odot$ and $M_{\rm halo} \le 10^{13}\,M_\odot$ in its complete z = 0 group catalogue. TNG100-1-Dark contributes every eligible z = 0 group satisfying $M_{\rm halo} > 10^{13}\,M_\odot$ in its complete z = 0 group catalogue. The lower bounds are strict; the TNG50 upper bound is inclusive.
 
-Both selections use `Group_M_Mean200`, whose native API unit is $10^{10}\,M_\odot/h$. The selector converts it with $h=0.6774$ before applying the target rules. A group is eligible only if `GroupFirstSub >= 0` and its converted mass is finite and positive. `GroupPos` is not downloaded, read, or used: the complete catalogue is interpreted as the native full simulation box, with no coordinate filter and no periodic wrapping.
+Both selections use `Group_M_TopHat200`, whose native API unit is $10^{10}\,M_\odot/h$. The selector converts it with $h=0.6774$ before applying the target rules. A group is eligible only if `GroupFirstSub >= 0` and its converted mass is finite and positive. `GroupPos` is not downloaded, read, or used: the complete catalogue is interpreted as the native full simulation box, with no coordinate filter and no periodic wrapping.
 
 The merger-tree resolution rule is separate from the z = 0 target rules. The combined converter retains nodes with at least 500 dark-matter particles, using an inclusive mass comparison:
 
@@ -15,6 +15,8 @@ M_{\rm node} \ge 500\,m_{\rm DM}.
 $$
 
 The resulting suite-specific limits are $2.69219125\times10^8\,M_\odot$ for TNG50 and $4.4282553\times10^9\,M_\odot$ for TNG100. This filter is applied to `SubhaloMass` during conversion, not while downloading the raw SubLink tree.
+
+This document describes the older two-simulation workflow and retains its original numerical boundaries. Both legacy selections now use the Bryan and Norman virial field. For the new three-simulation dataset, use `/lingshan/disk3/czkong/TNG50+100+300-1-Dark_Virial/README.md` and its own `dl/` scripts; do not run this legacy pipeline against that new dataset.
 
 ## Workflow order
 
@@ -85,8 +87,8 @@ Products are direct children of the configured data directory or of its fixed-tr
 
 | Path | Contents |
 | --- | --- |
-| `groupcat_fields_tng50_1_dark/` | Cached TNG50 z = 0 `Group_M_Mean200` and `GroupFirstSub` fields |
-| `groupcat_fields_tng100_1_dark/` | Cached TNG100 z = 0 `Group_M_Mean200` and `GroupFirstSub` fields |
+| `groupcat_fields_tng50_1_dark/` | Cached TNG50 z = 0 `Group_M_TopHat200` and `GroupFirstSub` fields |
+| `groupcat_fields_tng100_1_dark/` | Cached TNG100 z = 0 `Group_M_TopHat200` and `GroupFirstSub` fields |
 | `snaps2redshifts_tng50_1_dark.txt` | TNG50 snapshot-number to redshift lookup |
 | `snaps2redshifts_tng100_1_dark.txt` | TNG100 snapshot-number to redshift lookup |
 | `target_manifest_dark.csv` | Complete suite-aware target manifest |

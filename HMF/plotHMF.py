@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Plot z-matched TNG50/100/300-Dark M200c HMFs and a Tinker08 prediction.
+Plot z-matched TNG50/100/300-Dark virial-mass HMFs and a Tinker08 prediction.
 
-Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/HMF/plot_TNG_HMF.py
+Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/HMF/plotHMF.py
 Author: Chuizheng Kong
-Date:   2026-10-27
+Date:   2026-11-03
 
-Group_M_Crit200 is in 1e10 Msun/h. Default box sides are 35, 75, and
+Group_M_TopHat200 is in 1e10 Msun/h. Default box sides are 35, 75, and
 205 cMpc/h; default inputs are the compact dl4HMF.py catalogs.
 """
 
@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Iterable
 
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.ticker import StrMethodFormatter
 plt.rcParams.update({"font.family": "Times New Roman",
                      "font.size": 14,
                      "axes.labelsize": 16,
@@ -64,7 +67,7 @@ class GroupCatalogue:
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Measure M200c HMFs from TNG50/100/300-Dark group "
+            "Measure virial-mass HMFs from TNG50/100/300-Dark group "
             "catalogues and compare them with a Tinker08 prediction."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -92,12 +95,13 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "--output",
-        default=str(DefaultDataDir / "tng50_tng100_tng300_hmf_z0"),
+        default=str(DefaultDataDir / "HMF"),
         help="PDF output path without a file extension.",
     )
     parser.add_argument(
         "--mass-field",
-        default="Group_M_Crit200",
+        default="Group_M_TopHat200",
+        choices=["Group_M_TopHat200"],
         help="Dataset in the Group HDF5 group used as halo mass.",
     )
     parser.add_argument(
@@ -116,7 +120,7 @@ def parse_arguments() -> argparse.Namespace:
         "--dlogm",
         type=float,
         default=0.20,
-        help="Bin width in log10(M200c/Msun) [dex].",
+        help="Bin width in log10(Mvir/Msun) [dex].",
     )
     parser.add_argument(
         "--redshift",
@@ -309,7 +313,7 @@ def measure_differential_hmf(
     return log_centres, phi, phi_lo, phi_hi
 
 def tinker08_dndlog10m(*, masses_msun: np.ndarray, redshift: float, h: float) -> np.ndarray:
-    """Evaluate the Tinker08 M200c mass function in cMpc^-3 dex^-1.
+    """Evaluate the Tinker08 virial-mass mass function in cMpc^-3 dex^-1.
 
     Colossus uses masses in Msun/h and returns dn/dlnM in h^3 Mpc^-3.
     The conversion to the physical units plotted here is applied explicitly.
@@ -332,7 +336,7 @@ def tinker08_dndlog10m(*, masses_msun: np.ndarray, redshift: float, h: float) ->
     dndlnm_h3_mpc3 = mass_function.massFunction(
         masses_msun_over_h,
         redshift,
-        mdef="200c",
+        mdef="vir",
         model="tinker08",
         q_out="dndlnM",
     )
@@ -384,7 +388,20 @@ def add_resolution_limit(
     log_limit_msun = np.log10(limit_msun)
     xmin, xmax = ax.get_xlim()
     if xmin <= log_limit_msun <= xmax:
-        ax.axvline(log_limit_msun, color=colour, ls=":", lw=1.3, alpha=0.9)
+        ax.axvline(log_limit_msun, color=colour, ls="--", lw=1.3, alpha=0.9)
+        # Anchor text near the top while keeping its mass coordinate fixed.
+        ax.annotate(
+            catalogue.label,
+            xy=(log_limit_msun, 0.97),
+            xycoords=ax.get_xaxis_transform(),
+            xytext=(4, 0),
+            textcoords="offset points",
+            color=colour,
+            fontsize=10,
+            #rotation=90,
+            ha="left",
+            va="top",
+        )
 
 def resolve_redshift(*, catalogues: Iterable[GroupCatalogue], requested_redshift: float | None) -> float:
     redshifts = np.array([catalogue.redshift for catalogue in catalogues])
@@ -403,7 +420,7 @@ def resolve_redshift(*, catalogues: Iterable[GroupCatalogue], requested_redshift
 args = parse_arguments()
 tng50 = read_group_catalogue(
     paths=expand_paths(patterns=args.tng50),
-    label="TNG50-1-Dark",
+    label="TNG50",
     mass_field=args.mass_field,
     h=args.hubble_param,
     box_size_cmpc=args.tng50_box_size_cmpc,
@@ -411,7 +428,7 @@ tng50 = read_group_catalogue(
 )
 tng100 = read_group_catalogue(
     paths=expand_paths(patterns=args.tng100),
-    label="TNG100-1-Dark",
+    label="TNG100",
     mass_field=args.mass_field,
     h=args.hubble_param,
     box_size_cmpc=args.tng100_box_size_cmpc,
@@ -419,7 +436,7 @@ tng100 = read_group_catalogue(
 )
 Tng300 = read_group_catalogue(
     paths=expand_paths(patterns=args.tng300),
-    label="TNG300-1-Dark",
+    label="TNG300",
     mass_field=args.mass_field,
     h=args.hubble_param,
     box_size_cmpc=args.tng300_box_size_cmpc,
@@ -445,12 +462,31 @@ ax.set_ylim(-8.0, 1.0)
 ax.axvspan(11.0, 13.0, color="#2171b5", alpha=0.12, lw=0, zorder=0)
 ax.axvspan(13.0, 14.0, color="#cb181d", alpha=0.12, lw=0, zorder=0)
 ax.axvspan(14.0, np.log10(5.0e15), color="#238b45", alpha=0.12, lw=0, zorder=0)
+# Use axes-relative height so band names do not depend on density values.
+for BandLabel, BandMin, BandMax, BandColour in (
+    (tng50.label, 11.0, 13.0, "#2171b5"),
+    (tng100.label, 13.0, 14.0, "#cb181d"),
+    (Tng300.label, 14.0, np.log10(5.0e15), "#238b45"),
+):
+    VisibleMin = max(BandMin, ax.get_xlim()[0])
+    VisibleMax = min(BandMax, ax.get_xlim()[1])
+    if VisibleMin < VisibleMax:
+        ax.text(
+            0.5 * (VisibleMin + VisibleMax),
+            0.97,
+            BandLabel,
+            transform=ax.get_xaxis_transform(),
+            color=BandColour,
+            fontsize=11,
+            ha="center",
+            va="top",
+        )
 ax.plot(
     np.log10(theory_masses),
     np.log10(theory_phi),
     color="black",
     lw=2.0,
-    label=rf"Tinker08 $\Lambda$CDM ($z={redshift:.3g}$)",
+    label="Tinker+2008",
     zorder=2,
 )
 plot_catalogue_hmf(ax=ax, catalogue=tng50, log_mass_edges=log_mass_edges, colour="#2171b5", marker="o")
@@ -462,13 +498,20 @@ if not args.no_resolution_lines:
     add_resolution_limit(ax=ax, catalogue=tng100, min_particles=args.min_particles, colour="#cb181d")
     add_resolution_limit(ax=ax, catalogue=Tng300, min_particles=args.min_particles, colour="#238b45")
 
-ax.set_xlabel(r"$\log_{10}(M_{200\mathrm{c}}/M_\odot)$")
-ax.set_ylabel(
-    r"$\log_{10}\!\left[\frac{\mathrm{d}n}{\mathrm{d}\log_{10}M_{200\mathrm{c}}}"
-    r"\,/\,(\mathrm{cMpc}^{-3}\,\mathrm{dex}^{-1})\right]$"
-)
+# Format the existing log10 coordinates without moving curves or error bars.
+ax.xaxis.set_major_formatter(StrMethodFormatter(r"$10^{{{x:g}}}$"))
+ax.yaxis.set_major_formatter(StrMethodFormatter(r"$10^{{{x:g}}}$"))
+ax.set_xlabel(r"$M_{\mathrm{vir}}\;[M_\odot]$")
+ax.set_ylabel(r"$\mathrm{d} n / \mathrm{d} \log_{10} M_\mathrm{vir}~[\mathrm{cMpc}^{-3}~\mathrm{dex}^{-1}]$")
 ax.grid(True, alpha=0.22, linestyle=":", which="major")
-ax.legend(frameon=False, loc="best")
+LegendHandles, LegendLabels = ax.get_legend_handles_labels()
+# Add a generic resolution key only when a dashed threshold is visible.
+if any(Line.get_linestyle() == "--" for Line in ax.lines):
+    LegendHandles.append(Line2D([], [], color="black", ls="--", lw=1.3, alpha=0.9))
+    LegendLabels.append("resolution limit")
+LegendHandles.append(Patch(facecolor="black", alpha=0.12, edgecolor="none"))
+LegendLabels.append("data range")
+ax.legend(LegendHandles, LegendLabels, frameon=False, loc="lower center")
 
 output = Path(args.output)
 output.parent.mkdir(parents=True, exist_ok=True)
