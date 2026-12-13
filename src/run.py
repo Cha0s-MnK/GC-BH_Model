@@ -5,22 +5,23 @@ Batch driver for the Python rewrite of Kong+2026 GC evolution.
 This workflow uses the bundled project ``data/`` directory, with an optional
 override for the fixed-tree input directory:
 
-- ``fixed_trees_large_spin`` (halo trees)
-- ``snaps2redshifts.txt`` (snapshot-redshift table)
+- ``fixed_trees`` (halo trees)
+- ``snaps2redshifts_tng50_1_dark.txt`` (snapshot-redshift table)
 
 The script performs three major steps:
 1. Run src/main.py once for the selected Sérsic index N_S to build a fresh GC formation catalogue.
 2. Evolve that catalogue halo-by-halo with src/evo.py physics.
 3. Write one root-level set of plotting-ready outputs consumed by the maintained plot scripts in plot/.
 
-Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py
+Usage:  python src/run.py
 Author: Chuizheng Kong
-Date:   2026-12-10
+Date:   2026-12-11
 """
 
 from __future__ import annotations
 
 import argparse
+import os, gzip
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 import csv
 from dataclasses import dataclass
@@ -53,8 +54,10 @@ PLOT_GAO2024_PATH = PROJECT_ROOT / "plot" / "plot_Gao+2024.py"
 DATA_DIR = PROJECT_ROOT / "data"
 if not DATA_DIR.is_dir():
     DATA_DIR = PROJECT_ROOT.parent / "data"
-SNAPS_PATH = DATA_DIR / "snaps2redshifts.txt"
-DEFAULT_TREE_DIR = DATA_DIR / "fixed_trees_large_spin"
+SNAPS_PATH = DATA_DIR / "snaps2redshifts_tng50_1_dark.txt"
+DEFAULT_TREE_DIR = DATA_DIR / "fixed_trees"
+if not SNAPS_PATH.exists(): SNAPS_PATH = DATA_DIR / "snaps2redshifts.txt"
+if not DEFAULT_TREE_DIR.exists(): DEFAULT_TREE_DIR = DATA_DIR / "fixed_trees_large_spin"
 TREE_LOOKUP_BASENAME = "id_lookup_large_dark.csv"
 for _required_path, _label, _kind in (
     (SRC_DIR, "source directory", "dir"),
@@ -210,7 +213,7 @@ HALO_SUMMARY_BY_Z_COLUMNS = [
 
 RUN_METADATA_NAME = "run_metadata.json"
 HALO_TREE_LOOKUP_NAME = "halo_tree_lookup.csv"
-SCRATCH_DIR = Path("/lingshan/disk3/subonan/_scratch")
+SCRATCH_DIR = PROJECT_ROOT / "_scratch"
 VALID_EVOLUTION_STATUS = {
     STAT_ALIVE,
     STAT_DISRUPT,
@@ -247,6 +250,10 @@ class SegmentedBranchResult:
     imbh_inventory_by_z: Dict[float, float]
     deposit_path: str | None
     deposit_shift_gyr: float | None
+    SMSRecords: tuple[dict, ...] | None = None
+    SMSEvents: tuple[dict, ...] | None = None
+    SMSSamples: tuple[dict, ...] | None = None
+    SMSBranch: dict | None = None
 
 
 def ReportWorkerFailure(*, Context, Futures):
@@ -757,10 +764,11 @@ def _sample_deposited_stellar_mass(
     if not blocks:
         return DepositSample(0.0, float(z_value), _checked_non_negative_time(t_z0 - target_time, "Deposit sample lookback"), 0.0)
 
-    best_lookback = min(
-        blocks.keys(),
-        key=lambda lb: (abs((t_final - float(lb)) - target_time), t_final - float(lb)),
-    )
+    # Shifted text uses %.10e lookback [Gyr], up to 5e-10 Gyr rounding.
+    Eligible = [lb for lb in blocks if t_final-lb <= target_time + 5.1e-10]
+    if not Eligible:
+        return DepositSample(0.,z_value,t_z0-target_time,0.)
+    best_lookback = min(Eligible)
     block_time = t_final - float(best_lookback)
     block = sorted(blocks[best_lookback], key=lambda item: item[0])
     if len(block) == 0:
@@ -805,6 +813,7 @@ def _combine_per_halo_outputs(
     all_rows: np.ndarray,
     *,
     RHMode: str = "none",
+    SMSOptions: dict | None = None,
 ) -> None:
     """Merge temporary per-halo outputs into the single published files."""
 
@@ -826,6 +835,8 @@ def _combine_per_halo_outputs(
     with gcfin_out.open("w", encoding="utf-8") as f_gcfin:
         CombinedHeader = GCStructureHeader(Header=COMBINED_FINAL_GC_HEADER, RHMode=RHMode,
                                            Columns="r_h_final_pc")
+        if SMSOptions is not None:
+            CombinedHeader += "\nSMS mode: status 2/-2 includes stellar carriers; M_IMBH fields contain actual BHs only."
         f_gcfin.write("# " + CombinedHeader.replace("\n", "\n# ") + "\n")
         for hid in halo_ids_sorted:
             src = _tmp_product_path(per_halo_dir, "final_gcs_halo", hid, ns_tag)
@@ -858,7 +869,8 @@ def _combine_per_halo_outputs(
             for row in _iter_numeric_text_lines(src):
                 f_depos.write(f"{hid:d} {row}\n")
 
-def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]]) -> None:
+def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]],
+                       SMSOptions: dict | None = None) -> None:
     """Export main-branch sink/import events without changing BH evolution."""
     Columns = [
         "halo_id_z0", "event_order", "event_type", "gc_index", "branch_id",
@@ -870,7 +882,7 @@ def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]])
     for HaloId in sorted(Histories):
         for Event in Histories[HaloId]:
             EventType = str(Event.get("event_type", ""))
-            if EventType not in ("local_sink", "branch_bh_import"):
+            if EventType not in ("local_sink", "branch_bh_import", "sms_collapse", "nuclear_sms_import"):
                 continue
             Records.append({
                 "halo_id_z0": int(HaloId),
@@ -888,6 +900,15 @@ def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]])
                 "M_SMBH_init": float(Event["M_SMBH_init"]),
                 "M_SMBH_current": float(Event["M_SMBH_current"]),
             })
+    if SMSOptions is not None:
+        ExtraColumns = ["M_NSC_ordinary", "OrdinarySampleTimeGyr", "M_SMS_cen", "delta_M_SMS_cen", "M_NSC"]
+        Extra = [{Key: float(Event.get(Key, 0.0)) for Key in ExtraColumns}
+                 for HaloId in sorted(Histories) for Event in Histories[HaloId]
+                 if Event.get("event_type") in
+                 ("local_sink", "branch_bh_import", "sms_collapse", "nuclear_sms_import")]
+        for Record, Values in zip(Records, Extra):
+            Record.update(Values)
+        Columns.extend(ExtraColumns)
     pd.DataFrame.from_records(Records, columns=Columns).to_csv(
         OutputDir / "central_events.csv", index=False, float_format="%.17g"
     )
@@ -1036,7 +1057,7 @@ def _central_bh_masses_at_redshift(events: Sequence[dict], z_out: float, eddingt
     target_time = float(Redshift2CosmicAge(z_value, time_unit="Gyr"))
     eligible = [
         event for event in events
-        if float(event.get("t_cosmic_gyr", -np.inf)) <= target_time + 1.0e-10
+        if float(event.get("t_cosmic_gyr", -np.inf)) <= target_time
     ]
     if not eligible:
         return 0.0, 0.0
@@ -1734,7 +1755,7 @@ def _run_main_spatial_for_ns(
     log_mh_min: float,
     log_mh_max: float,
     n_halos: int,
-    FinalZ: float = 0.0) -> Path:
+    FinalZ: float = 0.0, SMSOptions: dict | None = None) -> Path:
     Mmin, IMBH = _validate_formation_parameters(Mmin, IMBH)
     fit = validate_imbh_fit(fit)
     ns_str = f"{float(ns_value):.1f}"
@@ -1774,6 +1795,10 @@ def _run_main_spatial_for_ns(
         "--n-halos",
         str(int(n_halos)),
     ]
+    if SMSOptions is not None:
+        cmd.extend(["--SMS", "1", "--SMS-lifetime-myr", repr(SMSOptions["LifetimeMyr"]),
+                    "--SMS-temperature-k", repr(SMSOptions["SMSTemperatureK"]),
+                    "--BH-temperature-k", repr(SMSOptions["BHTemperatureK"])])
     with log_path.open("w", encoding="utf-8") as logf:
         subprocess.run(cmd, cwd=PROJECT_ROOT, check=True, stdout=logf, stderr=subprocess.STDOUT)
     with log_path.open("r", encoding="utf-8") as logf:
@@ -2181,6 +2206,7 @@ def _evolve_one_segmented_branch_task(
     ExSituMode: str = "const",
     RHMode: str = "none",
     DisruptMode: str = "rho_h",
+    SMSOptions: dict | None = None,
 ) -> SegmentedBranchResult:
     """Evolve one branch after all of its child branch results are available."""
 
@@ -2225,6 +2251,7 @@ def _evolve_one_segmented_branch_task(
         for EpisodeStart, EpisodeEnd in AccretionEpisodes
     ]
     event_order = 0
+    NuclearSMSRecords = [] if SMSOptions is not None else None
 
     for event, child_result in child_results_sorted:
         event_order += int(child_result.event_count)
@@ -2266,6 +2293,11 @@ def _evolve_one_segmented_branch_task(
                     "event_type": "branch_bh_import",
                 }
             )
+        if SMSOptions is not None:
+            for Record in child_result.SMSRecords or ():
+                if Record["State"] == "nuclear" and not Record["Collapsed"]:
+                    NuclearSMSRecords.append({
+                        **Record, "HostBranchId": branch, "HostStartGyr": float(event.t_merge_gyr)})
         for imported_depo in child_result.depo_imports:
             continued_depo = dict(imported_depo)
             continued_depo["current_z"] = float(event.z_merge)
@@ -2297,6 +2329,11 @@ def _evolve_one_segmented_branch_task(
                 ReleaseRadiusKpc,
                 name="branch accretion radius",
             )
+            if SMSOptions is not None and "SMSRecord" in continued:
+                continued["SMSRecord"] = {
+                    **continued["SMSRecord"], "HostBranchId": branch,
+                    "HostStartGyr": float(event.t_merge_gyr),
+                    "CurrentRadiusKpc": float(continued["current_r_kpc"])}
             continued["current_z"] = check_finite_non_negative(
                 event.z_merge,
                 name="branch merger redshift",
@@ -2338,6 +2375,42 @@ def _evolve_one_segmented_branch_task(
             m_imbh_final_i,
         ) + ((float(out_row[9]),) if RHMode == "evo" else ())
 
+    SMSState = None
+    BranchProducts = None
+    if SMSOptions is not None:
+        from sms import BuildSMSState, CollapseNuclearSMS, WithNuclearSMS
+        SMSState = BuildSMSState(States=live_states, NuclearRecords=NuclearSMSRecords,
+                                 Options=SMSOptions, BranchId=branch,
+                                 EndGyr=Redshift2CosmicAge(z=final_redshift, time_unit="Gyr"),
+                                 Terminal=TerminalBranch)
+        for Record in NuclearSMSRecords:
+            event_order += 1
+            central_deltas.append({
+                "gc_index": -1, "GlobalIndex": Record["GlobalIndex"], "status": 0,
+                "t_cosmic_gyr": Record["HostStartGyr"],
+                "redshift": CosmicAge2Redshift(t=Record["HostStartGyr"], time_unit="Gyr"),
+                "event_type": "nuclear_sms_import", "event_order": event_order,
+                "branch_id": branch})
+            SMSState["Events"].append({
+                **Record, "Event": "nuclear_import", "TimeGyr": Record["HostStartGyr"]})
+        if not live_states:
+            for Collapse in CollapseNuclearSMS(
+                    State=SMSState, EndGyr=Redshift2CosmicAge(z=final_redshift, time_unit="Gyr")):
+                event_order += 1
+                central_deltas.append({**Collapse, "event_order": event_order, "branch_id": branch})
+            for Z in [float(FinalZ)] + [float(Value) for Value in out_redshifts]:
+                SampleGyr = Redshift2CosmicAge(z=Z, time_unit="Gyr")
+                for Record in SMSState["Records"].values():
+                    if max(Record["BirthTimeGyr"], Record["HostStartGyr"]) <= SampleGyr <= Redshift2CosmicAge(z=final_redshift, time_unit="Gyr"):
+                        SMSState["Samples"].append({
+                            "BranchId": branch, "GlobalIndex": Record["GlobalIndex"],
+                            "TimeGyr": SampleGyr, "RadiusKpc": 0.0,
+                            "LiveMassMsun": (Record["CollisionProductBirthMsun"]
+                                            if SampleGyr < Record["CollapseTimeGyr"] else 0.0),
+                            "OrdinaryMassMsun": 0.0,
+                            "ActualBHMassMsun": (Record["CollisionProductBirthMsun"]
+                                                if SampleGyr >= Record["CollapseTimeGyr"] else 0.0),
+                            "State": "nuclear", "Collapsed": SampleGyr >= Record["CollapseTimeGyr"]})
     if live_states:
         for state in live_states:
             current_z = check_finite_non_negative(float(state["current_z"]), name="live GC redshift")
@@ -2356,7 +2429,9 @@ def _evolve_one_segmented_branch_task(
         _write_typed_rows(
             gcini_segment,
             _extended_gcini_rows_from_states(live_states, RHMode=RHMode),
-            EXTENDED_GCINI_FMT + (["%.10e", "%d"] if RHMode == "evo" else []),
+            ([Format if SMSOptions is None or Format == "%d" else "%.17e"
+              for Format in EXTENDED_GCINI_FMT]
+             + (["%.17e" if SMSOptions is not None else "%.10e", "%d"] if RHMode == "evo" else [])),
             {0, 1, 15, 19, 21} if RHMode == "evo" else {0, 1, 15, 19},
             EXTENDED_GCINI_HEADER + (" current_r_h_pc current_is_wanderer" if RHMode == "evo" else ""),
             "extended GCini",
@@ -2403,6 +2478,7 @@ def _evolve_one_segmented_branch_task(
                 tuple(dict(Event) for Event in central_deltas if Event.get("event_type") == "branch_bh_import")
                 if DisruptMode == "Jacobi" else ()
             ),
+            SMSState=SMSState,
         )
         gcfin_arr = _check_gcfin_array(gcfin_arr, f"halo {hz0_i} branch {branch}", RHMode=RHMode)
         depo_arr = np.asarray(depo_arr, dtype=float)
@@ -2431,10 +2507,14 @@ def _evolve_one_segmented_branch_task(
                     **local_event,
                     "event_order": event_order,
                     "branch_id": branch,
-                    "event_type": "local_sink",
+                    "event_type": (local_event.get("event_type", "local_sink") if SMSState is not None else "local_sink"),
                 }
             )
 
+        if SMSState is not None:
+            for State in live_states:
+                if not State.get("deposit_only", False) and int(State["global_index"]) in SMSState["Records"]:
+                    State["SMSRecord"] = dict(SMSState["Records"][int(State["global_index"])])
         for state, out_row, depo_i in zip(live_states, gcfin_arr, depo_arr):
             if bool(state.get("deposit_only", False)):
                 if not TerminalBranch:
@@ -2472,7 +2552,10 @@ def _evolve_one_segmented_branch_task(
                         depo_import_provenance.add(provenance)
                         depo_imports.append(continued_depo)
             if status_i in (STAT_ALIVE, STAT_WANDER) and not TerminalBranch:
-                current_mass = M_IMBH_current if status_i == STAT_WANDER else m_stellar + M_IMBH_current
+                SMSMassMsun = (float(state["SMSRecord"]["LiveMassMsun"])
+                               if SMSOptions is not None and "SMSRecord" in state else 0.0)
+                current_mass = (M_IMBH_current + SMSMassMsun if status_i == STAT_WANDER
+                                else m_stellar + SMSMassMsun + M_IMBH_current)
                 if current_mass > 0.0:
                     continued = dict(state)
                     continued["current_mass_msun"] = float(current_mass)
@@ -2494,6 +2577,21 @@ def _evolve_one_segmented_branch_task(
         EddingtonMode=EddingtonMode,
     )
     t_branch_final = float(Redshift2CosmicAge(final_redshift, time_unit="Gyr"))
+    if SMSState is not None:
+        BranchProducts = [dict(Record) for Record in SMSState["Records"].values()]
+        cumulative = WithNuclearSMS(History=cumulative, Records=BranchProducts, BranchId=branch,
+                                    OrdinarySamples=SMSState["OrdinaryNSCSamples"])
+        for Event in SMSState["Events"]:
+            if Event["Event"] != "nuclear_incorporation":
+                continue
+            Match = [Entry for Entry in cumulative
+                     if Entry.get("GlobalIndex") == Event["GlobalIndex"]
+                     and Entry["t_cosmic_gyr"] == Event["TimeGyr"]
+                     and Entry.get("delta_M_SMBH_current", Entry.get("delta_M_SMBH_entry", 0.0)) > 0.0]
+            if len(Match) != 1:
+                raise ValueError("Nuclear incorporation must match exactly one BH mass increment.")
+            Before = Match[0]["M_SMBH_current"] - Event["ActualBHMassMsun"]
+            Event["SeedsNewNucleus"] = Before <= 0.0
     if cumulative:
         last_time = _checked_non_negative_time(
             float(cumulative[-1].get("t_cosmic_gyr", t_branch_final)),
@@ -2535,6 +2633,17 @@ def _evolve_one_segmented_branch_task(
         imbh_inventory_by_z={float(k): float(v) for k, v in imbh_inventory_by_z.items()},
         deposit_path=deposit_path,
         deposit_shift_gyr=deposit_shift_gyr,
+        SMSRecords=None if SMSState is None else tuple(SMSState["Records"].values()),
+        SMSEvents=None if SMSState is None else tuple(SMSState["Events"]),
+        SMSSamples=None if SMSState is None else tuple(SMSState["Samples"]),
+        SMSBranch=None if SMSState is None else {
+            "HaloIdZ0": hz0_i, "BranchId": branch,
+            "StartGyr": min(Redshift2CosmicAge(z=float(Row[5]), time_unit="Gyr")
+                            for Row in tree_rows_arr if int(Row[3]) == branch),
+            "EndGyr": t_branch_final, "Terminal": bool(TerminalBranch),
+            "Episodes": list(AccretionEpisodes), "CentralHistory": cumulative,
+            "Eddington": eddington_ratio, "EddingtonMode": EddingtonMode,
+            "Products": BranchProducts, "OrdinaryNSCSamples": SMSState["OrdinaryNSCSamples"]},
     )
 
 
@@ -2560,6 +2669,8 @@ def _evolve_one_segmented_halo_task(
     ExSituMode: str = "const",
     RHMode: str = "none",
     DisruptMode: str = "rho_h",
+    SMSOptions: dict | None = None,
+    SMSBirths: dict | None = None,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float], float]:
     """Evolve one halo with dependency-aware branch continuation."""
 
@@ -2585,7 +2696,13 @@ def _evolve_one_segmented_halo_task(
     initial_by_branch: Dict[int, List[dict]] = {}
     local_position_by_global = {int(global_index): pos for pos, global_index in enumerate(halo_global_indices_arr)}
     for global_index, row, branch_id in zip(halo_global_indices_arr, halo_rows_arr, branch_ids_arr):
-        initial_by_branch.setdefault(int(branch_id), []).append(_state_from_formation_row(int(global_index), row, RHMode=RHMode))
+        State = _state_from_formation_row(int(global_index), row, RHMode=RHMode)
+        if SMSOptions is not None:
+            from sms import NewSMSRecord
+            State["SMSRecord"] = NewSMSRecord(Birth=SMSBirths[int(global_index)],
+                                               GlobalIndex=int(global_index), HostBranchId=int(branch_id))
+            State["M_IMBH_current"] = State["SMSRecord"]["BHBirthMassMsun"]
+        initial_by_branch.setdefault(int(branch_id), []).append(State)
 
     # Cut future merger edges, keeping their live branches as independent endpoint roots.
     events_by_source = {
@@ -2644,6 +2761,7 @@ def _evolve_one_segmented_halo_task(
             "ExSituMode": ExSituMode,
             "RHMode": RHMode,
             "DisruptMode": DisruptMode,
+            "SMSOptions": SMSOptions,
         }
 
     results_by_branch: Dict[int, SegmentedBranchResult] = {}
@@ -2769,11 +2887,31 @@ def _evolve_one_segmented_halo_task(
     lookback_time_final = np.zeros(n_halo, dtype=float)
     r_final = np.zeros(n_halo, dtype=float)
     M_IMBH_final = np.zeros(n_halo, dtype=float)
+    if SMSOptions is not None:
+        for Result in results_by_branch.values():
+            for Record in Result.SMSRecords or ():
+                Index = int(Record["GlobalIndex"])
+                if Record["State"] == "nuclear" and Record["Collapsed"] and Index in final_records:
+                    Values = list(final_records[Index])
+                    Values[4] = float(Record["CollisionProductBirthMsun"])
+                    final_records[Index] = tuple(Values)
+        Payload = {
+            "MPBBranchId": int(mpb_branch),
+            "Branches": [Result.SMSBranch for Result in results_by_branch.values()],
+            "Records": [{**Record, "HaloIdZ0": int(hz0), "BranchId": int(Result.branch_id)}
+                        for Result in results_by_branch.values() for Record in Result.SMSRecords or ()],
+            "Events": [{**Event, "HaloIdZ0": int(hz0), "BranchId": int(Result.branch_id)}
+                       for Result in results_by_branch.values() for Event in Result.SMSEvents or ()],
+            "Samples": [{**Sample, "HaloIdZ0": int(hz0)}
+                        for Result in results_by_branch.values() for Sample in Result.SMSSamples or ()]}
+        (tmp_work_dir_p / f"sms_halo{int(hz0)}.json").write_text(json.dumps(Payload, allow_nan=False))
     ns_tag = str(ns_tag)
     gcfin_halo = _tmp_product_path(tmp_work_dir_p, "final_gcs_halo", int(hz0), ns_tag)
     with gcfin_halo.open("w", encoding="utf-8") as fgc:
         HaloHeader = (GCStructureHeader(Header=EVOLUTION_FINAL_GC_HEADER, RHMode=RHMode,
                                         Columns="r_h_final_pc") if RHMode == "evo" else FINAL_GC_HEADER)
+        if SMSOptions is not None:
+            HaloHeader += "\nSMS mode: carrier status 2/-2 is not proof of a BH; consult actual mass and SMS state."
         fgc.write("# " + HaloHeader.replace("\n", "\n# ") + "\n")
         for global_index in halo_global_indices_arr:
             local_pos = int(local_position_by_global[int(global_index)])
@@ -2846,7 +2984,7 @@ def _run_single_ns_pipeline(
     FinalZ: float = 0.0,
     ExSituMode: str = "const",
     RHMode: str = "none",
-    DisruptMode: str = "rho_h") -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    DisruptMode: str = "rho_h", SMSOptions: dict | None = None) -> tuple[float, np.ndarray, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Run formation and evolution once for one Sérsic index value."""
 
     ValidateGCStructureModes(RHMode=RHMode, DisruptMode=DisruptMode)
@@ -2878,16 +3016,29 @@ def _run_single_ns_pipeline(
         log_mh_min=log_mh_min,
         log_mh_max=log_mh_max,
         n_halos=n_halos,
-        FinalZ=FinalZ)
+        FinalZ=FinalZ, SMSOptions=SMSOptions)
     eff_summary_src = stage_dir / f"eff_radius_summary_{float(ns):.1f}.csv"
     if eff_summary_src.exists():
         shutil.copy2(eff_summary_src, output_dir / "eff_radius_summary.csv")
+    if (stage_dir / "nodes.csv").exists(): shutil.copyfile(stage_dir / "nodes.csv",output_dir / "nodes.csv")
     all_rows_raw = _read_main_spatial_all(all_path)
     row_order = _stable_row_order(all_rows_raw)
     # The raw all_<Ns>.txt order depends on legacy tree traversal and can vary
     # with filesystem order. Sorting once here makes later ns-to-ns comparisons
     # and merged output tables deterministic.
     all_rows = np.array(all_rows_raw[row_order], dtype=object, copy=True)
+    SMSBirths = None
+    if SMSOptions is not None:
+        from sms import ReadSMSBirths
+        RawBirths = ReadSMSBirths(FilePath=stage_dir / "sms_birth.csv", RowCount=len(all_rows_raw))
+        SMSBirths = {Index: RawBirths[int(Position)] for Index, Position in enumerate(row_order)}
+        for Index, Birth in SMSBirths.items():
+            if int(all_rows[Index, 0]) != Birth["HaloIdZ0"] or int(all_rows[Index, 2]) != Birth["BirthSubhaloId"]:
+                raise ValueError("SMS birth identity does not match the formation row.")
+            all_rows[Index, 6] = math.log10(Birth["OrdinaryBirthMassMsun"] + Birth["SeedPredictedMsun"])
+            all_rows[Index, 7] = CosmicAge2Redshift(t=Birth["BirthTimeGyr"], time_unit="Gyr")
+            all_rows[Index, 9] = Birth["BirthRadiusKpc"]
+            all_rows[Index, 12] = Birth["SeedPredictedMsun"]
     initial_radii = np.asarray(all_rows[:, 9], dtype=float)
     invalid_initial_r = (~np.isfinite(initial_radii)) | (initial_radii <= 0.0)
     if np.any(invalid_initial_r):
@@ -2935,6 +3086,7 @@ def _run_single_ns_pipeline(
                 ExSituMode=ExSituMode,
                 RHMode=RHMode,
                 DisruptMode=DisruptMode,
+                SMSOptions=SMSOptions, SMSBirths=SMSBirths,
             )
             status[idx] = status_h
             m_final[idx] = m_final_h
@@ -2971,6 +3123,7 @@ def _run_single_ns_pipeline(
                     ExSituMode=ExSituMode,
                     RHMode=RHMode,
                     DisruptMode=DisruptMode,
+                    SMSOptions=SMSOptions, SMSBirths=SMSBirths,
                 )
                 futures[fut] = int(hz0)
 
@@ -2994,6 +3147,11 @@ def _run_single_ns_pipeline(
                 completed += 1
                 if (completed == 1 or completed % 10 == 0 or completed == len(unique_halos)):
                     print(f"N_s={ns_tag}: completed {completed}/{len(unique_halos)} segmented halos")
+    if SMSOptions is not None:
+        EndGyr = Redshift2CosmicAge(z=float(FinalZ), time_unit="Gyr")
+        for Index, Birth in SMSBirths.items():
+            if Birth["CollisionProductBirthMsun"] > 0.0 and EndGyr < Birth["CollapseTimeGyr"]:
+                all_rows[Index, 12] = 0.0
     allcat = _build_allcat_table(
         all_rows,
         tree_dir=tree_dir,
@@ -3016,7 +3174,7 @@ def _run_single_ns_pipeline(
         ns_value=ns,
         halo_ids=unique_halos,
         all_rows=all_rows,
-        RHMode=RHMode,
+        RHMode=RHMode, SMSOptions=SMSOptions,
     )
 
     summary_df = pd.DataFrame(
@@ -3041,6 +3199,14 @@ def _run_single_ns_pipeline(
         FinalZ=FinalZ,
         SatelliteCentralMassByHalo=SatelliteCentralMassByHalo,
     )
+    if SMSOptions is not None:
+        halo_summary_df["n_wander"] = [
+            int(np.sum((hid_z0 == int(Halo)) & (status == STAT_WANDER) & (M_IMBH_final > 0.0)))
+            for Halo in halo_summary_df["hid_z0"]]
+        halo_summary_df["n_sunk_bh"] = [
+            int(np.sum((hid_z0 == int(Halo)) & (status == STAT_SUNK_BH) & (M_IMBH_final > 0.0)))
+            for Halo in halo_summary_df["hid_z0"]]
+        halo_summary_df["n_sunk"] = halo_summary_df["n_sunk_gc"] + halo_summary_df["n_sunk_bh"]
     halo_summary_df.to_csv(output_dir / "haloSummary.csv", index=False, float_format="%.17g")
     halo_summary_by_z_df = _build_halo_summary_by_z_table(
         all_rows=all_rows,
@@ -3055,7 +3221,42 @@ def _run_single_ns_pipeline(
         FinalZ=FinalZ,
     )
     halo_summary_by_z_df.to_csv(output_dir / "haloSummaryByZ.csv", index=False, float_format="%.17g")
-    WriteCentralEvents(OutputDir=output_dir, Histories=central_history_by_halo)
+    if SMSOptions is not None:
+        from sms import WriteSMSDiagnostics
+        shutil.copyfile(stage_dir / "sms_birth.csv", output_dir / "sms_birth.csv")
+        if os.getenv("GCBH_COMPACT") == "1":
+            for h0 in unique_halos:
+                d = json.loads((tmp_gcini_dir / f"sms_halo{int(h0)}.json").read_text())
+                d.pop("Records")
+                d["Samples"] = [[r[k] for k in ("BranchId","GlobalIndex","TimeGyr","RadiusKpc")]
+                                for r in d["Samples"] if r["LiveMassMsun"] > 0]
+                for branch in d["Branches"]:
+                    branch.pop("OrdinaryNSCSamples")
+                with gzip.open(output_dir / f"sms_halo{int(h0)}.gz","wt",compresslevel=2) as handle:
+                    json.dump(d,handle)
+                del d
+        else:
+            WriteSMSDiagnostics(OutputDir=output_dir, ScratchDir=tmp_gcini_dir,
+                            HaloIds=unique_halos, Options=SMSOptions,
+                            OutRedshifts=[float(FinalZ)] + list(out_redshifts))
+        MPBByHalo = {int(Halo): json.loads(
+            (tmp_gcini_dir / f"sms_halo{int(Halo)}.json").read_text())["MPBBranchId"] for Halo in unique_halos}
+        from sms import NuclearSMSMassAt
+        ProductsByHalo = {int(Halo): json.loads(
+            (tmp_gcini_dir / f"sms_halo{int(Halo)}.json").read_text())["Records"] for Halo in unique_halos}
+        for Frame in (halo_summary_df, halo_summary_by_z_df):
+            Frame["M_NSC_ordinary"] = Frame["M_NSC"]
+            Frame["M_SMS_cen"] = 0.0
+            for RowIndex, Row in Frame.iterrows():
+                Halo = int(Row["hid_z0"])
+                TimeGyr = Redshift2CosmicAge(z=float(Row.get("z_out", FinalZ)), time_unit="Gyr")
+                Mass = NuclearSMSMassAt(Records=ProductsByHalo[Halo], TimeGyr=TimeGyr,
+                                        BranchId=MPBByHalo[Halo])
+                Frame.at[RowIndex, "M_SMS_cen"] = Mass
+                Frame.at[RowIndex, "M_NSC"] = Row["M_NSC_ordinary"] + Mass
+        halo_summary_df.to_csv(output_dir / "haloSummary.csv", index=False, float_format="%.17g")
+        halo_summary_by_z_df.to_csv(output_dir / "haloSummaryByZ.csv", index=False, float_format="%.17g")
+    WriteCentralEvents(OutputDir=output_dir, Histories=central_history_by_halo, SMSOptions=SMSOptions)
     return float(ns), _exact_int_column(allcat[:, 0], "allcat halo IDs", non_negative=True), summary_df, halo_summary_df, halo_summary_by_z_df
 
 
@@ -3065,7 +3266,7 @@ def main() -> None:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         allow_abbrev=False,)
     parser.add_argument("--output", type=Path, default=None, help="Output directory.")
-    parser.add_argument("--tree-dir", type=Path, default=None, help="Optional fixed-tree input directory. Defaults to the bundled data/fixed_trees_large_spin in this repository.")
+    parser.add_argument("--tree-dir", type=Path, default=None, help="Optional fixed-tree input directory. Defaults to data/fixed_trees, falling back to fixed_trees_large_spin.")
     parser.add_argument(
         "--clear-output",
         type=int,
@@ -3198,11 +3399,22 @@ def main() -> None:
                         help="GC half-mass radius evolution")
     parser.add_argument("--disrupt", dest="DisruptMode", choices=("rho_h", "Jacobi"), default="rho_h",
                         help="Direct GC tidal-disruption criterion")
+    AddSMSArguments(Parser=parser)
     if any(arg == "--jobs" or arg.startswith("--jobs=") for arg in sys.argv[1:]):
         parser.error("--jobs has been removed; use --main_jobs for different halos and --satellite_jobs for satellite branches")
     args = parser.parse_args()
     try:
         ValidateGCStructureModes(RHMode=args.RHMode, DisruptMode=args.DisruptMode)
+        SMSOptions = ValidateSMSOptions(
+            SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
+            SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
+        )
+        if SMSOptions is not None:
+            if any((args.plot_choksi2018, args.plot_gao2024,
+                    args.plot_kongli2026a, args.plot_kongli2026b)):
+                raise ValueError("Legacy paper plots assume instantaneous seeds; disable plot flags for phase-one SMS runs.")
+            from sms import LoadLRDProfile
+            SMSOptions["LRDProfile"] = LoadLRDProfile(FilePath=args.LRD_config)
         FinalZ = check_finite_non_negative(args.final_z, name="Final redshift final_z")
         RequestedOutZ = _parse_out_z(args.out_z)
         out_redshifts = [Z for Z in RequestedOutZ if Z > FinalZ]
@@ -3212,7 +3424,10 @@ def main() -> None:
         main_jobs = _validate_worker_count(args.main_jobs, "main_jobs")
         satellite_jobs = _validate_worker_count(args.satellite_jobs, "satellite_jobs")
         AccretionTime = check_finite_positive(args.AccretionTime, name="Accretion time (<=1: dynamical fraction; >1: Myr)")
-    except ValueError as exc:
+        if SMSOptions is not None:
+            check_finite_non_negative(args.Eddington, name="Eddington ratio f_Eddington")
+            check_finite_positive(float(args.N_S), name="Sersic index N_S")
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
     if SkippedOutZ:
@@ -3287,7 +3502,7 @@ def main() -> None:
             out_redshifts=out_redshifts,
             main_jobs=main_jobs,
             satellite_jobs=satellite_jobs,
-            FinalZ=FinalZ)
+            FinalZ=FinalZ, SMSOptions=SMSOptions)
 
         _build_mpb_csv_from_trees(
             tree_dir=tree_dir,
@@ -3446,7 +3661,7 @@ def main() -> None:
                 "Redshift-resolved deposited stellar NSC sample and central BH state. "
                 "Non-central IMBH inventories are not included in haloSummaryByZ; "
                 "The final_redshift total BH inventory is stored in M_IMBH_final_tot in haloSummary. "
-                "Deposit-sampling diagnostics record the closest deposited-profile block used for each z_out."
+                "Deposit-sampling diagnostics record the last causal deposited-profile block used for each z_out."
             ),
             "plot_schema": {
                 "finalGCs": list(GCStructureHeader(Header=COMBINED_FINAL_GC_HEADER, RHMode=args.RHMode,
@@ -3456,6 +3671,22 @@ def main() -> None:
                 "old_column_fallbacks": False,
             },
         }
+        if SMSOptions is not None:
+            metadata["SMS"] = {**SMSOptions, "SchemaVersion": 2, "Enabled": True,
+                               "StellarSEDModeled": False, "SelectionEvaluated": False,
+                               "LRDAbundanceModeled": False,
+                               "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",
+                               "StatusMinus2Definition": "Nuclear arrival of a bare protected carrier; inspect SMS state.",
+                               "CompactBranchFiles": os.getenv("GCBH_COMPACT") == "1",
+                               "InitialSeedDefinition": "Actual seed formed by final_z; authoritative clocks/events are in sms_birth.csv and sms_events.csv.",
+                               "MGCFinalDefinition": "Ordinary bound stars only; live SMS and actual BH masses are separate.",
+                               "NSCDefinition": "Deposited ordinary stars within 6 pc plus live SMSs delivered to the 1 pc sink.",
+                               "NuclearMerger": "Instantaneous, mass-conserving IMBH incorporation at collapse or later arrival.",
+                               "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
+        metadata["ExportNodes"] = os.getenv("GCBH_NODES") == "1"
+        metadata["FormationSeed"] = os.getenv("GCBH_SEED")
+        metadata["ReplayRedshift"] = os.getenv("GCBH_REPLAY_Z")
+        metadata["GasBudgetVeto"] = os.getenv("GCBH_GAS_VETO") == "1"
         with (output_dir / RUN_METADATA_NAME).open("w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2, sort_keys=True)
 

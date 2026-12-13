@@ -92,3 +92,12 @@ python3 -u 'plot/plot_Kong&Li2026a.py' --out_dir /lingshan/disk3/subonan/_output
 
 /home/software/miniconda3/envs/Cha0s/bin/python '/home/czkong/GC-BH_Model/plot/plot_Kong&Li2026.py' --labels {Rantala,conservVergara,optimisVergara,Min3e4} --out_dir /lingshan/disk3/czkong/Abell2744-QSO1/TNG50vir_disrupt-Jacobi_Edd0_ex-tide_f-time_Min1e5_Ns2.2_p2-7.0_p3-0.5_r-evo_z1.9_Rantala/ /lingshan/disk3/czkong/Abell2744-QSO1/TNG50vir_disrupt-Jacobi_Edd0_ex-tide_f-time_Min1e5_Ns2.2_p2-7.0_p3-0.5_r-evo_z1.9_conservVergara/ /lingshan/disk3/czkong/Abell2744-QSO1/TNG50vir_disrupt-Jacobi_Edd0_ex-tide_f-time_Min1e5_Ns2.2_p2-7.0_p3-0.5_r-evo_z1.9_optimisVergara/ /lingshan/disk3/czkong/Abell2744-QSO1/TNG50vir_disrupt-Jacobi_Edd0_ex-tide_f-time_Min3e4_Ns2.2_p2-7.0_p3-0.5_r-evo_z1.9_Rantala
 ```
+
+## Git
+
+```bash
+cd /home/czkong/GC-BH_Model
+git add -A
+git commit --cleanup=verbatim --file /home/czkong/AI/GitHub_log.md
+git push
+```

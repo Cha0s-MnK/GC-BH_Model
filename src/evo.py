@@ -5,15 +5,16 @@ Gao+2024 GC evolution.
 This variant keeps the legacy event-driven scheduler and RK4 orbital decay.
 The background density is evaluated analytically inside the RK4 substeps.
 
-Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/evo.py
+Usage:  python src/evo.py
 Author: Chuizheng Kong
-Date:   2026-11-27
+Date:   2026-12-11
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
+import os
 import heapq
 import numpy as np
 import math
@@ -624,6 +625,7 @@ def evolve_single_halo(
     RHMode: str = "none",
     DisruptMode: str = "rho_h",
     CentralBHImports: Sequence[dict] = (),
+    SMSState: Optional[dict] = None,
 ) -> Tuple[np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
     """Evolve one halo's GC system from formation to final_redshift.
 
@@ -705,27 +707,58 @@ def evolve_single_halo(
         raise ValueError("IMBH masses must be non-negative.")
     if np.any(m_imbh_init < 0.0):
         raise ValueError("Initial IMBH seed masses must be non-negative.")
+    SMSMass = None
+    SMSRowByIndex = {}
+    if SMSState is not None:
+        SMSState["Records"] = {int(Key): Value for Key, Value in SMSState["Records"].items()}
+        SMSState.setdefault("Events", [])
+        SMSState.setdefault("Samples", [])
+        SMSState.setdefault("OrdinaryNSCSamples", [])
+        from sms import NuclearSMSMassAt, WithNuclearSMS
+        SMSMass = np.zeros(n_gc, dtype=float)
+        InputIndices = (np.asarray(gc_init[:, 15], dtype=np.int64) if n_columns != 13
+                        else np.arange(1, n_gc + 1, dtype=np.int64))
+        for RowIndex, GlobalIndex in enumerate(InputIndices):
+            if is_deposit_only[RowIndex]:
+                continue
+            SMSRowByIndex[int(GlobalIndex)] = RowIndex
+            Record = SMSState["Records"].get(int(GlobalIndex))
+            if Record is None:
+                if m_imbh_init[RowIndex] * 1.0e5 >= 1.0e3:
+                    raise ValueError("SMS-enabled input lacks its immutable product state.")
+                continue
+            if not Record["Collapsed"]:
+                SMSMass[RowIndex] = float(Record["LiveMassMsun"]) / 1.0e5
+                m_imbh[RowIndex] = 0.0
+            t_gc_init[RowIndex] = float(Record["BirthTimeGyr"])
+            t_gc_current[RowIndex] = float(Record["HostStartGyr"])
+        ProtectedVector = m_imbh + SMSMass
+    else:
+        ProtectedVector = m_imbh
     m_gc = np.maximum(m_gc_current, 0.0)
     r_gc = r_gc_init.copy()
     t_gc = t_gc_current.copy()
     t_depo_age = t_gc_current.copy()
     t_gc_segment_start = t_gc_current.copy()
     status = np.full(n_gc, STAT_ALIVE, dtype=int)
-    is_wanderer = m_imbh >= (m_gc - 1.0e-12)
+    is_wanderer = ProtectedVector >= (m_gc - 1.0e-12)
     if n_columns == 22:
         ContinuationWanderers = np.asarray(gc_init[:, 21], dtype=np.int64) == 1
-        if np.any(ContinuationWanderers & (is_deposit_only | (m_imbh <= 0.0))):
+        if np.any(ContinuationWanderers & (is_deposit_only | (ProtectedVector <= 0.0))):
             raise ValueError("Naked-BH continuation flags require a live, positive-mass BH.")
         # This bounds serialization roundoff for an explicitly identified BH.
         # It does not widen the physical threshold for ordinary stellar rows.
         if np.any(ContinuationWanderers & (
-            np.abs(m_gc - m_imbh)
-            > 64.0 * np.finfo(float).eps * np.maximum(m_gc, m_imbh)
+            np.abs(m_gc - ProtectedVector)
+            > 64.0 * np.finfo(float).eps * np.maximum(m_gc, ProtectedVector)
         )):
             raise ValueError("Naked-BH continuation mass disagrees with its BH mass.")
         is_wanderer = ContinuationWanderers
     is_wanderer[is_deposit_only] = False
-    m_gc[is_wanderer] = m_imbh[is_wanderer]
+    m_gc[is_wanderer] = ProtectedVector[is_wanderer]
+    if SMSState is not None:
+        for Row in np.flatnonzero(is_wanderer & (SMSMass > 0.0)):
+            SMSState["Records"][int(InputIndices[Row])]["State"] = "bare"
     status[is_deposit_only] = STAT_DISRUPT
     HalfMassRadiiPc = None
     if RHMode == "evo":
@@ -765,10 +798,14 @@ def evolve_single_halo(
     depo = np.zeros((n_gc, tun.binnub, 3), dtype=float)
     m_sumbin_total = np.zeros((n_gc, 3), dtype=float)
     m_sumgc_total = np.zeros((tun.binnub, 3), dtype=float)
-    if np.any(is_deposit_only):
-        depo[is_deposit_only, 0, :] = import_depo_channels[is_deposit_only, :]
-        m_sumbin_total[is_deposit_only, :] = import_depo_channels[is_deposit_only, :]
-        m_sumgc_total[0, :] += np.sum(import_depo_channels[is_deposit_only, :], axis=0)
+    PendingDeposits = is_deposit_only.copy()
+    def ImportDeposits(*, TimeGyr):
+        Ids = np.flatnonzero(PendingDeposits & (t_gc_current <= TimeGyr))
+        if Ids.size:
+            depo[Ids, 0, :] = import_depo_channels[Ids]
+            m_sumbin_total[Ids] = import_depo_channels[Ids]
+            m_sumgc_total[0] += import_depo_channels[Ids].sum(axis=0)
+            PendingDeposits[Ids] = False
     final_stellar_mass = np.zeros(n_gc, dtype=float)
     has_entered_nsc = np.zeros(n_gc, dtype=bool)
     central_history: List[dict] = []
@@ -823,10 +860,22 @@ def evolve_single_halo(
     ) if DisruptMode == "Jacobi" else np.empty(0, dtype=float)
     if np.any(~np.isfinite(BHImportTimes)) or np.any(BHImportTimes < 0.0):
         raise ValueError("Central BH import times must be finite and non-negative.")
-    block_edges = np.unique(np.concatenate((base_block_edges, inventory_edge_times, BHImportTimes)))
+    SMSBoundaries = np.empty(0)
+    if SMSState is not None:
+        SMSBoundaries = np.asarray([
+            Value for Record in SMSState["Records"].values()
+            for Value in (Record["BirthTimeGyr"], Record["CollapseTimeGyr"], Record["HostStartGyr"])
+        ], dtype=float)
+    block_edges = np.unique(np.concatenate((base_block_edges, inventory_edge_times, BHImportTimes, SMSBoundaries, t_gc_current[is_deposit_only | (r_gc_init <= MIN_RAD_KPC)])))
     block_edges = block_edges[(block_edges >= 0.0) & (block_edges <= t_end + 1.0e-12)]
     block_edges[-1] = t_end
-    tpos = int(np.searchsorted(block_edges, float(np.min(t_gc)), side="left"))
+    FirstTimeGyr = float(np.min(t_gc))
+    if SMSState is not None:
+        NuclearStarts = [Record["HostStartGyr"] for Record in SMSState["Records"].values()
+                         if Record["State"] == "nuclear" and not Record["Collapsed"]]
+        if NuclearStarts:
+            FirstTimeGyr = min(FirstTimeGyr, min(NuclearStarts))
+    tpos = int(np.searchsorted(block_edges, FirstTimeGyr, side="left"))
     tpos = max(1, min(len(block_edges) - 1, tpos))
     tposini = tpos - 1
     n_blocks_to_run = max(len(block_edges) - 1 - tposini, 1)
@@ -878,8 +927,15 @@ def evolve_single_halo(
         check_finite_positive(re_kpc, name="Resolved effective radius in kpc re_kpc")
         return float(re_kpc)
 
+    def ProtectedMass(*, Index):
+        return float(m_imbh[Index]) if SMSMass is None else float(m_imbh[Index] + SMSMass[Index])
+
+    def HasSMSOrigin(*, Index):
+        return (SMSState is not None
+                and SMSState["Records"].get(int(global_gc_index[Index]), {}).get("CollisionProductBirthMsun", 0.0) > 0.0)
+
     def remaining_stellar_mass(i: int) -> float:
-        return max(float(m_gc[i] - m_imbh[i]), 0.0)
+        return max(float(m_gc[i] - ProtectedMass(Index=i)), 0.0)
 
     def current_status_for_trace(i: int) -> int:
         if status[i] == STAT_ALIVE and is_wanderer[i]:
@@ -954,8 +1010,8 @@ def evolve_single_halo(
 
     def cap_bound_mass_loss(i: int, dm: float) -> float:
         loss = min(max(float(dm), 0.0), float(m_gc[i]))
-        if m_imbh[i] > 0.0:
-            loss = min(loss, max(float(m_gc[i] - m_imbh[i]), 0.0))
+        if ProtectedMass(Index=i) > 0.0:
+            loss = min(loss, max(float(m_gc[i] - ProtectedMass(Index=i)), 0.0))
         return loss
 
     def age_deposited_stars(
@@ -976,7 +1032,10 @@ def evolve_single_halo(
         #    return 0.0
         delta_swf = f_SE(t_tgt - t_gc_init[i]) - f_SE(t_prev - t_gc_init[i])
         depos_col2 = float(m_sumbin_total[i, 2] if sumbin_col2_override is None else sumbin_col2_override)
-        denom = Mi_1e5Msun + depos_col2
+        # Neither pre-existing BHs nor live protected products lose ordinary stellar winds.
+        OrdinaryBound = max(Mi_1e5Msun - ProtectedMass(Index=i), 0.0)
+        OrdinaryBirth = max(m_gc_init[i] - m_imbh_init[i], 0.0)
+        denom = OrdinaryBound + depos_col2
         bound_loss = 0.0
         if denom > 0.0 and delta_swf != 0.0:
             # Empty bins remove exactly zero mass; keep nonempty bins ordered.
@@ -987,7 +1046,7 @@ def evolve_single_halo(
                 depo[i, l, 2] = new_val
                 m_sumbin_total[i, 2] -= removed
                 m_sumgc_total[l, 2] -= removed
-            bound_loss = m_gc_init[i] * Mi_1e5Msun / denom * delta_swf
+            bound_loss = OrdinaryBirth * OrdinaryBound / denom * delta_swf
         t_depo_age[i] = t_tgt
         return bound_loss
 
@@ -1002,12 +1061,14 @@ def evolve_single_halo(
     def enter_wanderer(i: int, bin_index: int, *, deposit_stars: bool) -> None:
         if status[i] != STAT_ALIVE:
             return
-        if m_imbh[i] <= 0.0:
+        if ProtectedMass(Index=i) <= 0.0:
             return
         if deposit_stars:
             deposit_remaining_stars(i, bin_index)
-        m_gc[i] = m_imbh[i]
+        m_gc[i] = ProtectedMass(Index=i)
         is_wanderer[i] = True
+        if SMSState is not None and SMSMass[i] > 0.0:
+            SMSState["Records"][int(global_gc_index[i])]["State"] = "bare"
         if HalfMassRadiiPc is not None:
             HalfMassRadiiPc[i] = 0.0
 
@@ -1018,13 +1079,15 @@ def evolve_single_halo(
         if status[i] != STAT_ALIVE or has_entered_nsc[i]:
             return
         t_event = min(max(float(t_event_gyr), 1.0e-12), t_end)
+        # Collapse is committed first at a tied sink/collapse boundary.
+        ApplySMSCollapses(TimeGyr=t_event)
         advance_central_bh_to(t_event)
         if HalfMassRadiiPc is not None and HalfMassRadiiPc[i] > 0.0:
             write_trace_row(i, "sink_pre_clear")
         stellar_1e5 = remaining_stellar_mass(i)
         bh_1e5 = max(float(m_imbh[i]), 0.0)
         delta_nsc = 0.0
-        delta_smbh_init = 1.0e5 * max(float(m_imbh_init[i]), 0.0)
+        delta_smbh_init = 1.0e5 * max(float(m_imbh_init[i]), 0.0) if bh_1e5 > 0.0 else 0.0
         delta_smbh_entry = 1.0e5 * bh_1e5
 
         if stellar_1e5 > 0.0 and (not is_wanderer[i]):
@@ -1036,6 +1099,19 @@ def evolve_single_halo(
             final_stellar_mass[i] = 0.0
             status[i] = STAT_SUNK_BH
 
+        if HasSMSOrigin(Index=i):
+            Record = SMSState["Records"][int(global_gc_index[i])]
+            Record["State"] = "nuclear"
+            Record["ArrivalTimeGyr"] = t_event
+            Record["CurrentRadiusKpc"] = 0.0
+            if SMSMass[i] > 0.0:
+                SMSState["Events"].append({**Record, "Event": "nuclear_arrival", "TimeGyr": t_event})
+            SampleSMSRecord(Index=i, TimeGyr=t_event)
+        if HasSMSOrigin(Index=i) and bh_1e5 > 0.0:
+            SMSState["Events"].append({
+                **SMSState["Records"][int(global_gc_index[i])],
+                "Event": "nuclear_incorporation", "TimeGyr": t_event,
+                "ActualBHMassMsun": delta_smbh_entry})
         M_NSC_msun += delta_nsc
         M_SMBH_init_msun += delta_smbh_init
         M_SMBH_entry_msun += delta_smbh_entry
@@ -1053,6 +1129,7 @@ def evolve_single_halo(
         central_history.append(
             {
                 "gc_index": int(i + 1),
+                **({"GlobalIndex": int(global_gc_index[i])} if SMSState is not None else {}),
                 "status": int(status[i]),
                 "t_cosmic_gyr": float(t_event),
                 "redshift": float(CosmicAge2Redshift(t_event, time_unit="Gyr")),
@@ -1132,6 +1209,85 @@ def evolve_single_halo(
         return drdt_DF, False
 
 
+    Compact = os.getenv("GCBH_COMPACT") == "1"
+    Queue = sorted(((r["CollapseTimeGyr"], i) for i,r in SMSState["Records"].items()
+                    if not r["Collapsed"]), reverse=True) if SMSState else []
+    def ApplySMSCollapses(*, TimeGyr):
+        nonlocal M_BH_msun, M_SMBH_init_msun, M_SMBH_entry_msun
+        while Queue and Queue[-1][0] <= TimeGyr:
+            _, Index = Queue.pop()
+            Record = SMSState["Records"][Index]
+            MassMsun = float(Record["LiveMassMsun"])
+            CollapseGyr = float(Record["CollapseTimeGyr"])
+            if CollapseGyr < Record["HostStartGyr"]:
+                raise ValueError("Imported SMS collapsed before import but is still marked stellar.")
+            Record["Collapsed"] = True
+            Record["BHBirthRecorded"] = True
+            Record["LiveMassMsun"] = 0.0
+            if Index in SMSRowByIndex:
+                Row = SMSRowByIndex[Index]
+                SMSMass[Row] = 0.0
+                m_imbh[Row] = MassMsun / 1.0e5
+                if has_entered_nsc[Row]:
+                    m_imbh_final[Row] = MassMsun
+            if Record["State"] == "nuclear":
+                advance_central_bh_to(CollapseGyr)
+                M_BH_msun += MassMsun
+                M_SMBH_init_msun += MassMsun
+                M_SMBH_entry_msun += MassMsun
+                central_history.append({
+                    "gc_index": int(SMSRowByIndex[Index] + 1) if Index in SMSRowByIndex else -1,
+                    "GlobalIndex": int(Index), "status": STAT_SUNK_BH,
+                    "t_cosmic_gyr": CollapseGyr,
+                    "redshift": float(CosmicAge2Redshift(t=CollapseGyr, time_unit="Gyr")),
+                    "delta_M_NSC": 0.0, "delta_M_SMBH_init": MassMsun,
+                    "delta_M_SMBH_entry": MassMsun, "delta_M_SMBH_current": MassMsun,
+                    "M_NSC": M_NSC_msun, "M_SMBH_init": M_SMBH_init_msun,
+                    "M_SMBH_entry": M_SMBH_entry_msun, "M_SMBH_current": M_BH_msun,
+                    "event_type": "sms_collapse"})
+            for Kind in (("collapse", "bh_birth", "nuclear_incorporation")
+                         if Record["State"] == "nuclear" else ("collapse", "bh_birth")):
+                SMSState["Events"].append({
+                    **Record, "Event": Kind, "TimeGyr": CollapseGyr,
+                    "ActualBHMassMsun": MassMsun})
+
+    def SampleSMSRecord(*, Index, TimeGyr):
+        if SMSState is None:
+            return
+        Record = SMSState["Records"].get(int(global_gc_index[Index]))
+        if Record is None or TimeGyr < max(Record["BirthTimeGyr"], Record["HostStartGyr"]):
+            return
+        if Record["State"] != "nuclear":
+            Record["CurrentRadiusKpc"] = float(r_gc[Index])
+        if Compact and TimeGyr >= Record["CollapseTimeGyr"]:
+            return
+        SMSState["Samples"].append({
+            "BranchId": SMSState["BranchId"], "GlobalIndex": int(global_gc_index[Index]),
+            "TimeGyr": float(TimeGyr), "RadiusKpc": float(Record["CurrentRadiusKpc"]),
+            "OrdinaryMassMsun": 1.0e5 * remaining_stellar_mass(Index),
+            "LiveMassMsun": (Record["CollisionProductBirthMsun"]
+                            if TimeGyr < Record["CollapseTimeGyr"] else 0.0),
+            "ActualBHMassMsun": (Record["SeedPredictedMsun"] if
+                                 Record["BHFormationTimeGyr"] is not None
+                                 and Record["BHFormationTimeGyr"] <= TimeGyr else 0.0),
+            "State": Record["State"], "Collapsed": TimeGyr >= Record["CollapseTimeGyr"]})
+
+    def SampleSMSState(*, TimeGyr):
+        if SMSState is None:
+            return
+        for Index, Record in sorted(SMSState["Records"].items()):
+            if Index in SMSRowByIndex:
+                SampleSMSRecord(Index=SMSRowByIndex[Index], TimeGyr=TimeGyr)
+            elif Record["State"] == "nuclear" and Record["HostStartGyr"] <= TimeGyr:
+                SMSState["Samples"].append({
+                    "BranchId": SMSState["BranchId"], "GlobalIndex": int(Index),
+                    "TimeGyr": float(TimeGyr), "RadiusKpc": 0.0, "OrdinaryMassMsun": 0.0,
+                    "LiveMassMsun": (Record["CollisionProductBirthMsun"]
+                                    if TimeGyr < Record["CollapseTimeGyr"] else 0.0),
+                    "ActualBHMassMsun": (Record["CollisionProductBirthMsun"]
+                                        if TimeGyr >= Record["CollapseTimeGyr"] else 0.0),
+                    "State": "nuclear", "Collapsed": TimeGyr >= Record["CollapseTimeGyr"]})
+
     def CurrentJacobiPc(*, Index, Prefix):
         if JacobiProfile is None or r_gc[Index] <= MIN_RAD_KPC:
             raise ValueError("Jacobi query before profile setup or inside the sink.")
@@ -1140,6 +1296,10 @@ def evolve_single_halo(
             RadiusKpc=float(r_gc[Index]), BinEdges=bin_edges, Prefix=Prefix,
         )
         CentralMass = BHField.MassAt(TimeGyr=float(t_gc[Index]), LocalHistory=central_history)
+        if SMSState is not None:
+            CentralMass += NuclearSMSMassAt(
+                Records=SMSState["Records"].values(), TimeGyr=float(t_gc[Index]),
+                BranchId=SMSState["BranchId"])
         RadiusPc = JacobiRadiusPc(
             MassMsun=1.0e5 * float(m_gc[Index]), RadiusKpc=float(r_gc[Index]),
             EnclosedMsun=SmoothMass + DepositMass + CentralMass,
@@ -1169,7 +1329,7 @@ def evolve_single_halo(
     def UpdateStructure(*, Index, Mass0, WindLoss, DtGyr):
         if HalfMassRadiiPc is None:
             return
-        if is_wanderer[Index] or m_gc[Index] <= m_imbh[Index] or status[Index] != STAT_ALIVE:
+        if is_wanderer[Index] or m_gc[Index] <= ProtectedMass(Index=Index) or status[Index] != STAT_ALIVE:
             HalfMassRadiiPc[Index] = 0.0
             return
         try:
@@ -1206,9 +1366,13 @@ def evolve_single_halo(
             if not DtGyr > 0.0 or not t_gc[Index] + DtGyr > t_gc[Index]:
                 raise ValueError("GC structure timestep cannot advance floating-point time: "
                                  + gc_warning_context(Index, "radius_step"))
-            Denominator = Mass + float(m_sumbin_total[Index, 2])
+            OrdinaryMass = (Mass if SMSState is None
+                            else max(Mass - ProtectedMass(Index=Index), 0.0))
+            OrdinaryBirth = (float(m_gc_init[Index]) if SMSState is None
+                             else max(float(m_gc_init[Index] - m_imbh_init[Index]), 0.0))
+            Denominator = OrdinaryMass + float(m_sumbin_total[Index, 2])
             Wind = cap_bound_mass_loss(Index, (
-                float(m_gc_init[Index]) * Mass / Denominator
+                OrdinaryBirth * OrdinaryMass / Denominator
                 * (f_SE(float(t_gc[Index] + DtGyr - t_gc_init[Index]))
                    - f_SE(float(t_depo_age[Index] - t_gc_init[Index])))
             )) if Denominator > 0.0 else 0.0
@@ -1229,15 +1393,15 @@ def evolve_single_halo(
 
         dt_gc[i] = t_end
         sink_after_step[i] = False
-        if RHMode == "evo" and (status[i] != STAT_ALIVE or t_gc[i] >= t_r):
+        if status[i] != STAT_ALIVE or t_gc[i] >= t_r:
             return
         if stop_if_already_inside_nsc(i, "prepare"):
             return
-        if m_gc_init[i] <= 1.0e-2:
+        if m_gc_init[i] <= 1.0e-2 and not HasSMSOrigin(Index=i):
             return
         if t_gc[i] >= t_r:
             return
-        if (not is_wanderer[i]) and (m_imbh[i] > 0.0) and (m_gc[i] <= m_imbh[i] + 1.0e-12):
+        if (not is_wanderer[i]) and (ProtectedMass(Index=i) > 0.0) and (m_gc[i] <= ProtectedMass(Index=i) + 1.0e-12):
             enter_wanderer(i, int(bin_gc[i]), deposit_stars=False)
 
         if RHMode == "evo":
@@ -1247,7 +1411,7 @@ def evolve_single_halo(
 
         if not is_wanderer[i]:
             if ShouldDisruptGC(Index=i, Prefix=prefix_snapshot, RhoTot=rho_tot):
-                if m_imbh[i] > 0.0:
+                if ProtectedMass(Index=i) > 0.0:
                     enter_wanderer(i, b, deposit_stars=True)
                 else:
                     status[i] = STAT_DISRUPT
@@ -1261,14 +1425,16 @@ def evolve_single_halo(
 
         if is_wanderer[i]:
             mdot_td[i] = 0.0
-            dot_r = m_imbh[i] / (0.45 * max(r_gc[i], EPS) * max(v, EPS))
+            dot_r = ProtectedMass(Index=i) / (0.45 * max(r_gc[i], EPS) * max(v, EPS))
             dt_orb = ts_r * r_gc[i] / max(dot_r, EPS)
             if t_gc[i] + dt_orb > t_r:
                 dt_orb = t_r - t_gc[i]
             elif dt_orb < ts_r * tun.t_limit:
                 dt_orb = ts_r * tun.t_limit
             dt_gc[i] = min(dt_orb, tun.dt_max)
-            rdot_df[i], sink_after_step[i] = current_rdot(m_imbh[i], i, prefix_snapshot)
+            if SMSState is not None:
+                dt_gc[i] = min(dt_gc[i], max(t_r - t_gc[i], 0.0))
+            rdot_df[i], sink_after_step[i] = current_rdot(ProtectedMass(Index=i), i, prefix_snapshot)
             return
 
         mdot_td[i] = rateStrippingFragioneP2019(m_gc[i], r_gc[i], v)
@@ -1289,10 +1455,11 @@ def evolve_single_halo(
         dt_gc[i] = min(dtm, dt_orb, tun.dt_max)
         if RHMode == "evo":
             dt_gc[i] = StructureStepLimit(Index=i, CandidateGyr=min(dt_gc[i], t_r - t_gc[i]))
+        if SMSState is not None:
+            dt_gc[i] = min(dt_gc[i], max(t_r - t_gc[i], 0.0))
         rdot_df[i], sink_after_step[i] = current_rdot(m_gc[i], i, prefix_snapshot)
 
-    for i in range(n_gc):
-        stop_if_already_inside_nsc(i, "init")
+    # Initial sink entries are committed at the birth/import boundary below.
 
     for i in range(n_gc):
         write_trace_row(i, "init")
@@ -1332,6 +1499,9 @@ def evolve_single_halo(
                 )
             #state_idx = snap_pos - 1
             #redshift_now = CosmicAge2Redshift(t_l, time_unit="Gyr")
+        ImportDeposits(TimeGyr=t_l)
+        ApplySMSCollapses(TimeGyr=float(t_l))
+        SampleSMSState(TimeGyr=float(t_l))
         sersic_re_now = resolve_current_background_re()
         if DisruptMode == "Jacobi":
             JacobiProfile = BuildFrozenGalaxyProfile(
@@ -1367,13 +1537,13 @@ def evolve_single_halo(
                 dM_gc_sw = age_deposited_stars(i, t_step, float(m_gc[i]))
                 dM_gc_sw = cap_bound_mass_loss(i, dM_gc_sw)
                 m_gc[i] -= dM_gc_sw
-                if (m_imbh[i] > 0.0) and (m_gc[i] <= m_imbh[i] + 1.0e-12):
+                if (ProtectedMass(Index=i) > 0.0) and (m_gc[i] <= ProtectedMass(Index=i) + 1.0e-12):
                     enter_wanderer(i, int(bin_gc[i]), deposit_stars=False)
 
                 if not is_wanderer[i]:
                     dM_gc = cap_bound_mass_loss(i, dt_gc[i] * mdot_td[i])
                     m_gc[i] -= dM_gc
-                    if (m_imbh[i] > 0.0) and (m_gc[i] <= m_imbh[i] + 1.0e-12):
+                    if (ProtectedMass(Index=i) > 0.0) and (m_gc[i] <= ProtectedMass(Index=i) + 1.0e-12):
                         enter_wanderer(i, int(bin_gc[i]), deposit_stars=False)
 
             if dM_gc > 0.0 or dM_gc_sw > 0.0:
@@ -1386,7 +1556,7 @@ def evolve_single_halo(
             if RHMode == "evo":
                 UpdateStructure(Index=i, Mass0=StepMass0, WindLoss=dM_gc_sw, DtGyr=float(dt_gc[i]))
             if is_wanderer[i]:
-                rdot_now, reaches_sink = current_rdot(m_imbh[i], i, prefix_snapshot)
+                rdot_now, reaches_sink = current_rdot(ProtectedMass(Index=i), i, prefix_snapshot)
             else:
                 rdot_now = rdot_df[i]
                 reaches_sink = bool(sink_after_step[i])
@@ -1427,7 +1597,7 @@ def evolve_single_halo(
                     _, _, rho_tot = rho_components(r_gc[i], b, DisruptionPrefix)
                     if ShouldDisruptGC(Index=i, Prefix=DisruptionPrefix, RhoTot=rho_tot):
                         dt_gc[i] = t_end
-                        if m_imbh[i] > 0.0:
+                        if ProtectedMass(Index=i) > 0.0:
                             enter_wanderer(i, b, deposit_stars=True)
                             prepare_gc_step(i, prefix_snapshot, t_r)
                         else:
@@ -1439,6 +1609,7 @@ def evolve_single_halo(
                         prepare_gc_step(i, prefix_snapshot, t_r)
 
             write_trace_row(i, "event")
+            SampleSMSRecord(Index=i, TimeGyr=float(t_gc[i]))
             if EventHeap is not None and math.isfinite(float(t_gc[i] + dt_gc[i])):
                 heapq.heapreplace(EventHeap, (float(t_gc[i] + dt_gc[i]), i))
                 next_i = EventHeap[0][1]
@@ -1450,14 +1621,14 @@ def evolve_single_halo(
         sumbin_stage_col2 = m_sumbin_total[:, 2].copy()
         age_inactive_deposits(t_r)
         for i in range(n_gc):
-            if (t_gc[i] >= t_r) or (status[i] != STAT_ALIVE) or (m_gc_init[i] <= 1.0e-2):
+            if (t_gc[i] >= t_r) or (status[i] != STAT_ALIVE) or (m_gc_init[i] <= 1.0e-2 and not HasSMSOrigin(Index=i)):
                 continue
 
-            if RHMode == "evo":
+            if RHMode == "evo" or SMSState is not None:
                 dt_gc[i] = t_r - t_gc[i]
                 StepMass0 = float(m_gc[i])
                 rdot_df[i], sink_after_step[i] = current_rdot(
-                    m_imbh[i] if is_wanderer[i] else m_gc[i], i, prefix_snapshot,
+                    ProtectedMass(Index=i) if is_wanderer[i] else m_gc[i], i, prefix_snapshot,
                 )
             dM_gc_sw = 0.0
             dM_gc = 0.0
@@ -1467,13 +1638,13 @@ def evolve_single_halo(
                 dM_gc_sw = age_deposited_stars(i, t_r, float(m_gc[i]), sumbin_stage_col2[i])
                 dM_gc_sw = cap_bound_mass_loss(i, dM_gc_sw)
                 m_gc[i] -= dM_gc_sw
-                if (m_imbh[i] > 0.0) and (m_gc[i] <= m_imbh[i] + 1.0e-12):
+                if (ProtectedMass(Index=i) > 0.0) and (m_gc[i] <= ProtectedMass(Index=i) + 1.0e-12):
                     enter_wanderer(i, int(bin_gc[i]), deposit_stars=False)
 
                 if not is_wanderer[i]:
                     dM_gc = cap_bound_mass_loss(i, dt_gc[i] * mdot_td[i])
                     m_gc[i] -= dM_gc
-                    if (m_imbh[i] > 0.0) and (m_gc[i] <= m_imbh[i] + 1.0e-12):
+                    if (ProtectedMass(Index=i) > 0.0) and (m_gc[i] <= ProtectedMass(Index=i) + 1.0e-12):
                         enter_wanderer(i, int(bin_gc[i]), deposit_stars=False)
 
             if dM_gc > 0.0 or dM_gc_sw > 0.0:
@@ -1486,7 +1657,7 @@ def evolve_single_halo(
             if RHMode == "evo":
                 UpdateStructure(Index=i, Mass0=StepMass0, WindLoss=dM_gc_sw, DtGyr=float(dt_gc[i]))
             if is_wanderer[i]:
-                rdot_now, reaches_sink = current_rdot(m_imbh[i], i, prefix_snapshot)
+                rdot_now, reaches_sink = current_rdot(ProtectedMass(Index=i), i, prefix_snapshot)
             else:
                 rdot_now = rdot_df[i]
                 reaches_sink = bool(sink_after_step[i])
@@ -1525,7 +1696,7 @@ def evolve_single_halo(
                     _, _, rho_tot = rho_components(r_gc[i], b, DisruptionPrefix)
                     if ShouldDisruptGC(Index=i, Prefix=DisruptionPrefix, RhoTot=rho_tot):
                         dt_gc[i] = t_end
-                        if m_imbh[i] > 0.0:
+                        if ProtectedMass(Index=i) > 0.0:
                             enter_wanderer(i, b, deposit_stars=True)
                         else:
                             status[i] = STAT_DISRUPT
@@ -1534,8 +1705,20 @@ def evolve_single_halo(
                                 HalfMassRadiiPc[i] = 0.0
 
             write_trace_row(i, "coarse")
+            SampleSMSRecord(Index=i, TimeGyr=float(t_gc[i]))
 
+        ImportDeposits(TimeGyr=t_r)
+        ApplySMSCollapses(TimeGyr=float(t_r))
+        for Index in np.flatnonzero((status == STAT_ALIVE) & (t_gc <= t_r) & (r_gc <= MIN_RAD_KPC)):
+            stop_if_already_inside_nsc(Index, "birth_or_import")
+        SampleSMSState(TimeGyr=float(t_r))
         sample_pending_imbh_inventory(t_r)
+        if SMSState is not None:
+            SMSState["OrdinaryNSCSamples"].append({
+                "TimeGyr": float(t_r),
+                "MassMsun": float(np.interp(
+                    NSC_RAD_KPC, np.r_[0.0, bin_edges[1:]],
+                    np.r_[0.0, np.cumsum(1.0e5 * m_sumgc_total[:, 2])]))})
 
         with depos_path.open("a") as fdep:
             for l in range(tun.binnub):
@@ -1549,6 +1732,8 @@ def evolve_single_halo(
             print(f"{tpos - tposini:5d} / {n_blocks_to_run:5d}  runtime={time.time() - start:8.3f} s")
         tpos += 1
 
+    ApplySMSCollapses(TimeGyr=float(t_end))
+    SampleSMSState(TimeGyr=float(t_end))
     advance_central_bh_to(t_end)
     central_history.append(
         {
@@ -1567,16 +1752,23 @@ def evolve_single_halo(
         }
     )
     sample_pending_imbh_inventory(t_end)
+    if SMSState is not None:
+        central_history = WithNuclearSMS(
+            History=central_history, Records=list(SMSState["Records"].values()),
+            BranchId=SMSState["BranchId"], OrdinarySamples=SMSState["OrdinaryNSCSamples"])
 
     status_out = status.copy()
     status_out[(status == STAT_ALIVE) & is_wanderer] = STAT_WANDER
     alive_stellar = (status == STAT_ALIVE) & (~is_wanderer)
-    final_stellar_mass[alive_stellar] = 1.0e5 * np.maximum(m_gc[alive_stellar] - m_imbh[alive_stellar], 0.0)
+    final_stellar_mass[alive_stellar] = 1.0e5 * np.maximum(
+        m_gc[alive_stellar] - (m_imbh if SMSMass is None else m_imbh + SMSMass)[alive_stellar], 0.0)
     final_stellar_mass = np.maximum(final_stellar_mass, 0.0)
     m_imbh_final[~has_entered_nsc] = 1.0e5 * np.maximum(m_imbh[~has_entered_nsc], 0.0)
 
     with gcfin_path.open("w") as fgc:
         FinalHeader = GCStructureHeader(Header=FINAL_GC_HEADER, RHMode=RHMode, Columns="r_h_final_pc")
+        if SMSState is not None:
+            FinalHeader += "\nSMS mode: status 2/-2 denotes a bare/nuclear protected carrier; consult actual M_IMBH_final and SMS state."
         fgc.write("# " + FinalHeader.replace("\n", "\n# ") + "\n")
         for i in range(n_gc):
             RadiusSuffix = "" if HalfMassRadiiPc is None else f" {HalfMassRadiiPc[i]:.10e}"
@@ -1627,6 +1819,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="GC half-mass radius evolution")
     p.add_argument("--disrupt", dest="DisruptMode", choices=("rho_h", "Jacobi"), default="rho_h",
                    help="Direct GC tidal-disruption criterion")
+    AddSMSArguments(Parser=p)
+    p.add_argument("--SMS-state", type=Path, default=None, help="Enabled-only JSON product continuation state.")
     return p
 
 
@@ -1635,8 +1829,19 @@ def main() -> None:
     args = parser.parse_args()
     try:
         ValidateGCStructureModes(RHMode=args.RHMode, DisruptMode=args.DisruptMode)
+        SMSOptions = ValidateSMSOptions(
+            SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
+            SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
+        )
     except ValueError as Error:
         parser.error(str(Error))
+    SMSState = None
+    if SMSOptions is not None:
+        if args.SMS_state is None:
+            parser.error("--SMS requires --SMS-state for direct evolution.")
+        import json
+        SMSState = json.loads(args.SMS_state.read_text())
+        SMSState["Options"] = SMSOptions
     evolve_single_halo(
         ts_m=args.ts_m,
         ts_r=args.ts_r,
@@ -1653,7 +1858,10 @@ def main() -> None:
         P3=args.p3,
         RHMode=args.RHMode,
         DisruptMode=args.DisruptMode,
+        SMSState=SMSState,
     )
+    if SMSState is not None:
+        args.gcfin.with_suffix(".sms.json").write_text(json.dumps(SMSState, allow_nan=False))
 
 
 if __name__ == "__main__":

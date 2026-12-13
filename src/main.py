@@ -15,9 +15,9 @@ flow is:
 2. walk every retained branch node and identify rapid-growth events
 3. form GCs and assign their birth radii
 
-Usage:  /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/main.py
+Usage:  python src/main.py
 Author: Chuizheng Kong
-Date:   2026-11-26
+Date:   2026-12-11
 """
 
 import argparse
@@ -52,7 +52,7 @@ def _build_arg_parser():
         "--tree-dir",
         type=Path,
         default=None,
-        help="Optional fixed-tree directory. Defaults to <data-dir>/fixed_trees_large_spin.",
+        help="Optional fixed-tree directory. Defaults to fixed_trees, falling back to fixed_trees_large_spin.",
     )
     parser.add_argument(
         "--output-dir",
@@ -106,6 +106,7 @@ def _build_arg_parser():
         default=10,
         help="number of logarithmic descendant-mass bins and requested distinct halo trees when --run-all=0",
     )
+    AddSMSArguments(Parser=parser)
     return parser
 
 
@@ -119,6 +120,10 @@ try:
         raise ValueError(f"Minimum cluster mass Mmin must be less than 1e6 Msun, but got Mmin = {Mmin}!")
     IMBH = check_finite_non_negative(args.IMBH, name="IMBH coefficient")
     fit = validate_imbh_fit(args.fit)
+    SMSOptions = ValidateSMSOptions(
+        SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
+        SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
+    )
 except ValueError as exc:
     _parser.error(str(exc))
 
@@ -133,11 +138,24 @@ data_dir = args.data_dir.resolve()
 output_dir = args.output_dir.resolve()
 output_dir.mkdir(parents = True, exist_ok = True)
 
-treedir = args.tree_dir.resolve() if(args.tree_dir is not None) else (data_dir / "fixed_trees_large_spin")
+treedir = args.tree_dir.resolve() if(args.tree_dir is not None) else (data_dir / "fixed_trees")
+if args.tree_dir is None and not treedir.exists(): treedir = data_dir / "fixed_trees_large_spin"
 if(not treedir.exists()):
     raise FileNotFoundError("Required Gao+2024 input path not found: " + str(treedir))
 
 allcat = open(output_dir / ('all_'+nsStr+'.txt'), 'w') #full catalog of all GCs
+
+SMSBirthColumns = None
+if SMSOptions is not None:
+    SMSFormationRow = 0
+    SMSBirthColumns = [
+        "FormationRow", "HaloIdZ0", "GCIdHalo", "BranchId", "FormationTreeIndex",
+        "BirthSubhaloId", "BirthRadiusKpc", "BirthFeH", "SeedPredictedMsun",
+        "OrdinaryBirthMassMsun", "CollisionProductBirthMsun", "BHBirthMassMsun",
+        "BirthTimeGyr", "CollapseTimeGyr", "BHFormationTimeGyr", "ProductClass",
+    ]
+    with (output_dir / "sms_birth.csv").open("w", encoding="utf-8", newline="") as SMSBirthFile:
+        csv.DictWriter(SMSBirthFile, fieldnames=SMSBirthColumns).writeheader()
 
 p2 = float(args.p2)
 p3 = float(args.p3)
@@ -162,7 +180,8 @@ allcat.write(
 allcat.write(
     "#haloID | logMh(z=0) | haloID @ form | logMh(tform) | logM*(tform) | "
     "logMgas(tform) | logMcl(tform) | zform | [Fe/H] | rGalaxy (kpc) | "
-    "GC radius (pc) | Sigma_h (Msun/pc^2) | M_IMBH_init\n"
+    "GC radius (pc) | Sigma_h (Msun/pc^2) | "
+    + ("M_IMBH_pred\n" if SMSOptions is not None else "M_IMBH_init\n")
 )
 
 #initialize all the interpolation tables for use with Schechter function
@@ -241,7 +260,7 @@ def seed_imbh_properties(*, cluster_mass, metallicity, BirthRedshift, fit=DEFAUL
 # the accreted baryon fraction normalization as described in CGL18, which is used to cap the total baryonic mass (stars + gas) that can be formed in a halo at a given redshift.
 def accreted_baryon_fin_norm(Mh, z):
     beta = 6.0 * (np.log(1.82e3 * np.exp(-3.78)) - 1.0) ** (-1.0 / 15.0) # 5.61
-    return (1.0 + (2.0 ** (2.0 / 3.0) - 1.0) * (1.69e10 * np.exp(- 0.63 * z) / Mh / (1 + np.exp((z / beta) ** 15.0))) ** 2.0) ** (- 1.5)
+    return (1.0 + (2.0 ** (2.0 / 3.0) - 1.0) * (1.69e10 * np.exp(- 0.63 * z) / Mh * special.expit(-(z / beta) ** 15.0)) ** 2.0) ** (- 1.5)
 
 # Calculate gas mass given stellar mass, halo mass, redshift using scaling relations. Double power law for SM-Mg relation, then scale with redshift. Revise if gas fraction exceeds accreted baryon fraction. As described in Choksi, Gnedin, and Li (2018).
 def gasMass(SM, Mh, z) :
@@ -330,10 +349,10 @@ def gc_sersic_sampling(gc_list, mass_sum, halomass, redshift, re_kpc, re_source,
             gc.assign_rGalaxy(fallback_outer_kpc)
         return
 
-    m_tot = -0.5*gc_list[0].mass
+    m_tot = 0.0
     for gc in gc_list:
         m_tot += gc.mass
-        enclosed_mass_fraction_raw = m_tot/mass_sum
+        enclosed_mass_fraction_raw = (m_tot - 0.5*gc.mass)/mass_sum
         if((not np.isfinite(enclosed_mass_fraction_raw)) or (enclosed_mass_fraction_raw <= 0.0) or (enclosed_mass_fraction_raw >= 1.0)):
             enclosed_mass_fraction = np.clip(enclosed_mass_fraction_raw, 1.0e-12, 1.0-1.0e-12) if np.isfinite(enclosed_mass_fraction_raw) else 1.0e-12
             print(
@@ -386,10 +405,8 @@ def clusterFormation(Mg, halomass, redshift, metallicity, SM, is_mpb, hid, jj, b
         ntot = ug52 - upper_gamma2_log_mass(log_Mmax, mc)
         if (not np.isfinite(ntot)) or ntot <= 0.0:
             raise ValueError(f"Invalid ICMF normalisation for Mmin={Mmin}, Mmax={Mmax}")
-        cum = np.array([
-            (ug52 - upper_gamma2_log_mass(np.log10(mv), mc)) / ntot
-            for mv in mt
-        ])
+        x = 10.0**np.log10(mt) / mc
+        cum = (ug52 - (np.exp(-x)/x - special.exp1(x))) / ntot
         cum[0] = 0.0
         cum[-1] = 1.0
         keep = np.concatenate(([True], np.diff(cum) > 0.0))
@@ -471,6 +488,11 @@ def clusterFormation(Mg, halomass, redshift, metallicity, SM, is_mpb, hid, jj, b
     # sample spatial distribution of GCs within a Sersic disk
     if gc_list:
         gc_sersic_sampling(gc_list, mass_sum, halomass, redshift, re_kpc, re_source, ns)
+        # Paired diagnostic only. Consume all original draws before rejecting
+        # an infeasible event, preserving the RNG stream at subsequent nodes.
+        if os.getenv("GCBH_GAS_VETO") == "1" and mass_sum > Mg:
+            print("GAS_VETO", hid, redshift, mass_sum, Mg, flush=True)
+            return []
     return gc_list
 
 
@@ -769,6 +791,11 @@ else:
     )
     formation_tree_entries = [candidate.tree_entry for candidate in selected_candidates]
 
+NodeFile = None
+if os.getenv("GCBH_NODES") == "1":
+    NodeFile = (output_dir / "nodes.csv").open("w")
+    NodeWriter = csv.writer(NodeFile)
+    NodeWriter.writerow("halo,node,branch,z,mh,sm,feh,re,gas".split(","))
 for tree_entry in formation_tree_entries:
     hid_num = int(tree_entry.halo_id_z0)
     tree_path = tree_entry.path
@@ -779,10 +806,22 @@ for tree_entry in formation_tree_entries:
     num_run += 1
 
     # Go through each halo along the tree and look for events satisfying Rm > p3.
+    if "GCBH_SEED" in os.environ:
+        np.random.seed(np.random.SeedSequence([int(os.environ["GCBH_SEED"]),hid_num]).generate_state(4))
+    IndexById = {}
+    for Pos, Id in enumerate(subid):
+        IndexById.setdefault(int(Id),Pos)
+    Gas = np.zeros(len(redshifts))
     sm_arr = np.zeros(len(redshifts))
     clusters = []
     galaxy_scatter = {int(branch): np.random.normal(0.0, 0.3) for branch in np.unique(mpi)}
-    for i in range(0, len(m)) : #for each halo in the merger tree
+    # Replay the already sampled high-z prefix before extending it to lower z.
+    # Fixed trees are branch-major, so a naive later endpoint changes early satellite draws.
+    Order = range(len(m))
+    if "GCBH_REPLAY_Z" in os.environ:
+        Boundary = check_finite_non_negative(float(os.environ["GCBH_REPLAY_Z"]), "replay redshift")
+        Order = np.r_[np.flatnonzero(redshifts >= Boundary), np.flatnonzero(redshifts < Boundary)]
+    for i in Order:
         # Later tree nodes remain available for descendant IDs, but cannot form new GCs.
         if redshifts[i] < FinalZ:
             continue
@@ -790,11 +829,12 @@ for tree_entry in formation_tree_entries:
         fpID = fp[i] #ID of the main progenitor
         jj = jsp[i] * 1.0e3 / ReducedH0 # [(kpc/h)(km/s)] --> [pc(km/s)]
 
-        if(fpID == -1 or len(subid[subid == fpID]) == 0): #then we've reached the first point along this track of the tree
+        if(fpID == -1 or fpID not in IndexById): #then we've reached the first point along this track of the tree
             sm_arr[i] = Mstar_SMHM(Mhalo=mass, z=redshifts[i], scatter=True) #assign a "seed" stellar mass which we will grow self-consistently
             continue
 
-        progIdx = np.where(subid == fpID)[0][0] #identify index of first progenitor in data
+        progIdx = IndexById[fpID]
+        if progIdx >= i: raise ValueError("Non-causal first progenitor") #identify index of first progenitor in data
         progMass = m[progIdx] #get mass of fprogenitor
 
         ratio = mass/progMass - 1 #calculate merger ratio, Rm = dMh/Mh
@@ -810,7 +850,7 @@ for tree_entry in formation_tree_entries:
         if(SM < 0): #only happens in very weird cases at very high redshift
             SM = sm_arr[progIdx]
         sm_arr[i] = SM
-        Mg = gasMass(SM, mass, znow)
+        Mg = Gas[i] = gasMass(SM, mass, znow)
         if(ratio > p3):  #if merger criterion satisfied
             metallicity = gSMMR(SM, znow) + galaxy_scatter[int(mpi[i])]
             is_mpb = mpi[i] == mpbi
@@ -820,6 +860,12 @@ for tree_entry in formation_tree_entries:
             clusters.extend(clusterFormation(Mg, mass, znow, metallicity, SM, is_mpb, subid[i], jj, mpi[i], i, Re, "Gao+2024", fit=fit))
             continue
 
+    if NodeFile:
+        for i in np.flatnonzero(redshifts >= FinalZ):
+            z = redshifts[i]
+            ReNode = calcRe(m[i]/1e9, Redshift2CosmicAge(z), jsp[i]*1e3/ReducedH0) if jsp[i]>0 else np.nan
+            NodeWriter.writerow([hid_num,subid[i],mpi[i],z,m[i],sm_arr[i],
+                gSMMR(sm_arr[i],z)+galaxy_scatter[int(mpi[i])],ReNode,Gas[i]])
     for gc_uid, cluster in enumerate(clusters, start=1):
         cluster.gc_uid = gc_uid
 
@@ -864,5 +910,33 @@ for tree_entry in formation_tree_entries:
             + str(np.round(GC_imbh_mass[i],5))
             + "\n"
         )
+    if SMSOptions is not None:
+        with (output_dir / "sms_birth.csv").open("a", encoding="utf-8", newline="") as SMSBirthFile:
+            SMSBirthWriter = csv.DictWriter(SMSBirthFile, fieldnames=SMSBirthColumns)
+            for SMSCluster in clusters:
+                SMSFormationRow += 1
+                try:
+                    SMSBirth = SMSBirthComponents(
+                        BirthMassMsun=float(SMSCluster.mass),
+                        PredictedSeedMsun=float(SMSCluster.imbh_mass_msun),
+                        BirthTimeGyr=Redshift2CosmicAge(z=float(SMSCluster.origin_redshift), time_unit="Gyr"),
+                        LifetimeMyr=SMSOptions["LifetimeMyr"],
+                    )
+                except ValueError as Error:
+                    raise ValueError(
+                        f"Halo {hid_num}, GC {SMSCluster.gc_uid}: invalid SMS birth: {Error}"
+                    ) from Error
+                SMSBirthWriter.writerow({
+                    "FormationRow": SMSFormationRow,
+                    "HaloIdZ0": hid_num,
+                    "GCIdHalo": SMSCluster.gc_uid,
+                    "BranchId": SMSCluster.branch_id,
+                    "FormationTreeIndex": SMSCluster.formation_tree_index,
+                    "BirthSubhaloId": int(SMSCluster.idform),
+                    "BirthRadiusKpc": float(SMSCluster.rGalaxy),
+                    "BirthFeH": float(SMSCluster.metallicity),
+                    **SMSBirth,
+                })
 allcat.close()
+if NodeFile: NodeFile.close()
 print("all done!")
