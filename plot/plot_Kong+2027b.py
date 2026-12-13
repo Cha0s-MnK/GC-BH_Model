@@ -9,6 +9,7 @@ Date:   2026-12-10
 # Licensed under BSD-3-Clause License - see LICENSE
 
 import argparse
+from rotation_qso1 import RotationComparison, SignedCurve
 from sampling import PopulationWeights
 import json
 import math
@@ -478,15 +479,12 @@ def plot_fig01_rotation_curve(points, curves, z_rows, deposit_profile, best, bac
                 used_label = True
     Moka3dRadiusPc = np.geomspace(1.0, FIG01_RADIUS_MAX_PC, 256)
     Moka3dVelocityKmS = FIG01_VELOCITY_SIN_I * np.sqrt(G_Arepo * 10.0 ** FIG01_MOKA3D_LOG_MASS / Moka3dRadiusPc)
-    ax.plot(
-        np.concatenate([-Moka3dRadiusPc[::-1], Moka3dRadiusPc]),
-        np.concatenate([-Moka3dVelocityKmS[::-1], Moka3dVelocityKmS]),
-        color="black",
-        linestyle="--",
-        linewidth=1.7,
-        label="MOKA3D",
-        zorder=4,
-    )
+    ax.plot(*SignedCurve(radius=Moka3dRadiusPc, speed=Moka3dVelocityKmS),
+            color="black", linestyle="--", linewidth=1.7,
+            label=r"Projected $10^{7.7} M_\odot$ point mass", zorder=4)
+    with np.load(plot_dir / "allprofiles.npz") as all_profiles:
+        RotationComparison(points=points, profile=all_profiles,
+                           selected=int(best["halo_id_z0"]), output=plot_dir)
     for component, colour, marker, size, label in (
         ("resolved_kinematics", "tab:blue", "o", 5.0, "Resolved kinematics"),
         ("spectroastrometry", "magenta", "X", 6.0, "Spectroastrometry"),
@@ -499,9 +497,8 @@ def plot_fig01_rotation_curve(points, curves, z_rows, deposit_profile, best, bac
         yerr = rows[["v_err_low_km_s", "v_err_high_km_s"]].to_numpy(dtype=float).T
         ax.errorbar(rows["r_pc"], rows["v_km_s"], xerr=np.where(np.isfinite(xerr), xerr, 0.0), yerr=np.where(np.isfinite(yerr), yerr, 0.0), fmt=marker, ms=size, color=colour, ecolor=colour, elinewidth=1.0, markeredgecolor=colour, markerfacecolor=colour, capsize=0.0, linestyle="none", label=label, zorder=6)
     if len(halo_ids)>1: ax.fill_between(radius_pc, low_velocity, high_velocity, color="tab:green", alpha=0.16, linewidth=0.0, label=r"$z \simeq 7$ stack 16-84%")
-    ax.fill_between(-radius_pc[::-1], -high_velocity[::-1], -low_velocity[::-1], color="tab:green", alpha=0.16, linewidth=0.0)
-    signed_radius = np.concatenate([-radius_pc[::-1], radius_pc])
-    signed_best = np.concatenate([-velocities[best_index][::-1], velocities[best_index]])
+    if len(halo_ids)>1: ax.fill_between(-radius_pc[::-1], -high_velocity[::-1], -low_velocity[::-1], color="tab:green", alpha=0.16, linewidth=0.0)
+    signed_radius, signed_best = SignedCurve(radius=radius_pc, speed=velocities[best_index])
     for component, colour, linestyle, label in (
         ("central_bh", "tab:purple", "--", "Central BH only"),
         ("deposited_stars", "tab:blue", ":", "Deposited stars only"),
@@ -509,11 +506,11 @@ def plot_fig01_rotation_curve(points, curves, z_rows, deposit_profile, best, bac
         ("nfw", "tab:brown", (0, (5, 1, 1, 1)), "Dark matter (NFW)"),
     ):
         component_velocity = profile["component_velocity_profiles"][component][best_index]
-        ax.plot(signed_radius, np.concatenate([-component_velocity[::-1], component_velocity]), color=colour, linewidth=1.0, linestyle=linestyle, label=label, zorder=2)
+        ax.plot(*SignedCurve(radius=radius_pc, speed=component_velocity), color=colour, linewidth=1.0, linestyle=linestyle, label=label, zorder=2)
     ax.plot(signed_radius, signed_best, color="tab:red", linewidth=1.5, label="Total (including DM)")
     ax.axhline(0.0, color="0.75", linewidth=0.8, linestyle=":")
     ax.axvline(0.0, color="0.75", linewidth=0.8, linestyle=":")
-    ax.set_xlim(-FIG01_RADIUS_MAX_PC, FIG01_RADIUS_MAX_PC)
+    ax.set_xlim(-193, 193)
     ax.set_ylim(-122, 122)
     ax.set_xlabel(r"Projected radius $r$ [pc]")
     ax.set_ylabel(r"Line-of-sight velocity $v$ [km/s]")

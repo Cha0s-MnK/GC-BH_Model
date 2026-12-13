@@ -809,7 +809,7 @@ def evolve_single_halo(
     final_stellar_mass = np.zeros(n_gc, dtype=float)
     has_entered_nsc = np.zeros(n_gc, dtype=bool)
     central_history: List[dict] = []
-    M_NSC_msun = 0.0
+    M_star_arrived_1pc_msun = 0.0
     M_SMBH_init_msun = 0.0
     M_SMBH_entry_msun = 0.0
     M_BH_msun = 0.0
@@ -1075,7 +1075,7 @@ def evolve_single_halo(
     def record_nsc_entry(i: int, bin_index: int, t_event_gyr: float) -> None:
         """Terminate one object that has entered the fixed 1 pc central sink."""
 
-        nonlocal M_NSC_msun, M_SMBH_init_msun, M_SMBH_entry_msun, M_BH_msun
+        nonlocal M_star_arrived_1pc_msun, M_SMBH_init_msun, M_SMBH_entry_msun, M_BH_msun
         if status[i] != STAT_ALIVE or has_entered_nsc[i]:
             return
         t_event = min(max(float(t_event_gyr), 1.0e-12), t_end)
@@ -1086,13 +1086,13 @@ def evolve_single_halo(
             write_trace_row(i, "sink_pre_clear")
         stellar_1e5 = remaining_stellar_mass(i)
         bh_1e5 = max(float(m_imbh[i]), 0.0)
-        delta_nsc = 0.0
+        delta_stellar_arrival = 0.0
         delta_smbh_init = 1.0e5 * max(float(m_imbh_init[i]), 0.0) if bh_1e5 > 0.0 else 0.0
         delta_smbh_entry = 1.0e5 * bh_1e5
 
         if stellar_1e5 > 0.0 and (not is_wanderer[i]):
-            delta_nsc = 1.0e5 * stellar_1e5
-            final_stellar_mass[i] = delta_nsc
+            delta_stellar_arrival = 1.0e5 * stellar_1e5
+            final_stellar_mass[i] = delta_stellar_arrival
             _deposit_amount(i, 1, stellar_1e5, depo, m_sumbin_total, m_sumgc_total)
             status[i] = STAT_SUNK_GC
         else:
@@ -1112,7 +1112,7 @@ def evolve_single_halo(
                 **SMSState["Records"][int(global_gc_index[i])],
                 "Event": "nuclear_incorporation", "TimeGyr": t_event,
                 "ActualBHMassMsun": delta_smbh_entry})
-        M_NSC_msun += delta_nsc
+        M_star_arrived_1pc_msun += delta_stellar_arrival
         M_SMBH_init_msun += delta_smbh_init
         M_SMBH_entry_msun += delta_smbh_entry
         M_BH_msun += delta_smbh_entry
@@ -1133,10 +1133,10 @@ def evolve_single_halo(
                 "status": int(status[i]),
                 "t_cosmic_gyr": float(t_event),
                 "redshift": float(CosmicAge2Redshift(t_event, time_unit="Gyr")),
-                "delta_M_NSC": float(delta_nsc),
+                "delta_M_star_arrived_1pc": float(delta_stellar_arrival),
                 "delta_M_SMBH_init": float(delta_smbh_init),
                 "delta_M_SMBH_entry": float(delta_smbh_entry),
-                "M_NSC": float(M_NSC_msun),
+                "M_star_arrived_1pc": float(M_star_arrived_1pc_msun),
                 "M_SMBH_init": float(M_SMBH_init_msun),
                 "M_SMBH_entry": float(M_SMBH_entry_msun),
                 "M_SMBH_current": float(M_BH_msun),
@@ -1240,9 +1240,9 @@ def evolve_single_halo(
                     "GlobalIndex": int(Index), "status": STAT_SUNK_BH,
                     "t_cosmic_gyr": CollapseGyr,
                     "redshift": float(CosmicAge2Redshift(t=CollapseGyr, time_unit="Gyr")),
-                    "delta_M_NSC": 0.0, "delta_M_SMBH_init": MassMsun,
+                    "delta_M_star_arrived_1pc": 0.0, "delta_M_SMBH_init": MassMsun,
                     "delta_M_SMBH_entry": MassMsun, "delta_M_SMBH_current": MassMsun,
-                    "M_NSC": M_NSC_msun, "M_SMBH_init": M_SMBH_init_msun,
+                    "M_star_arrived_1pc": M_star_arrived_1pc_msun, "M_SMBH_init": M_SMBH_init_msun,
                     "M_SMBH_entry": M_SMBH_entry_msun, "M_SMBH_current": M_BH_msun,
                     "event_type": "sms_collapse"})
             for Kind in (("collapse", "bh_birth", "nuclear_incorporation")
@@ -1741,10 +1741,10 @@ def evolve_single_halo(
             "status": 0,
             "t_cosmic_gyr": float(t_end),
             "redshift": float(final_redshift),
-            "delta_M_NSC": 0.0,
+            "delta_M_star_arrived_1pc": 0.0,
             "delta_M_SMBH_init": 0.0,
             "delta_M_SMBH_entry": 0.0,
-            "M_NSC": float(M_NSC_msun),
+            "M_star_arrived_1pc": float(M_star_arrived_1pc_msun),
             "M_SMBH_init": float(M_SMBH_init_msun),
             "M_SMBH_entry": float(M_SMBH_entry_msun),
             "M_SMBH_current": float(M_BH_msun),

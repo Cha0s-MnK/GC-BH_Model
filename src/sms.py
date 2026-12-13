@@ -130,7 +130,7 @@ def CollapseNuclearSMS(*, State, EndGyr):
         Events.append({"gc_index": -1, "GlobalIndex": Index, "status": -2,
                        "t_cosmic_gyr": Record["CollapseTimeGyr"],
                        "redshift": CosmicAge2Redshift(t=Record["CollapseTimeGyr"], time_unit="Gyr"),
-                       "delta_M_NSC": 0.0,
+                       "delta_M_star_arrived_1pc": 0.0,
                        "delta_M_SMBH_init": Record["CollisionProductBirthMsun"],
                        "delta_M_SMBH_entry": Record["CollisionProductBirthMsun"],
                        "delta_M_SMBH_current": Record["CollisionProductBirthMsun"],

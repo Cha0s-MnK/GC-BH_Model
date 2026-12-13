@@ -241,7 +241,7 @@ class SegmentedBranchResult:
     survivors: List[dict]
     depo_imports: List[dict]
     central_history: List[dict]
-    M_NSC: float
+    M_star_arrived_1pc: float
     M_SMBH_init: float
     M_SMBH_entry: float
     M_SMBH_current: float
@@ -877,6 +877,7 @@ def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]],
         "source_branch_id", "recipient_branch_id", "t_cosmic_gyr", "redshift",
         "delta_M_SMBH_init", "delta_M_SMBH_entry", "delta_M_SMBH_current",
         "M_SMBH_init", "M_SMBH_current",
+        "delta_M_star_arrived_1pc", "M_star_arrived_1pc",
     ]
     Records = []
     for HaloId in sorted(Histories):
@@ -887,6 +888,8 @@ def WriteCentralEvents(*, OutputDir: Path, Histories: Dict[int, Sequence[dict]],
             Records.append({
                 "halo_id_z0": int(HaloId),
                 "event_order": int(Event.get("event_order", 0)),
+                "delta_M_star_arrived_1pc": float(Event["delta_M_star_arrived_1pc"]),
+                "M_star_arrived_1pc": float(Event["M_star_arrived_1pc"]),
                 "event_type": EventType,
                 "gc_index": int(Event.get("gc_index", -1)),
                 "branch_id": int(Event.get("branch_id", -1)),
@@ -2131,7 +2134,7 @@ def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], m
 def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 0.0, *, EddingtonMode: str = "continuous") -> List[dict]:
     if EddingtonMode not in ("continuous", "episodic"):
         raise ValueError("EddingtonMode must be continuous or episodic.")
-    running_nsc = 0.0
+    running_stellar_arrivals = 0.0
     running_smbh_init = 0.0
     running_smbh_entry = 0.0
     running_smbh_current = 0.0
@@ -2155,19 +2158,23 @@ def _cumulative_central_events(events: Sequence[dict], eddington_ratio: float = 
             dt_gyr = max(min(t_event, AccretionEndGyr) - t_current, 0.0)
         running_smbh_current = float(grow_eddington_mass_msun(running_smbh_current, dt_Gyr=dt_gyr, f_Eddington=eddington_ratio))
         t_current = t_event
-        delta_nsc = check_finite_non_negative(float(event.get("delta_M_NSC", 0.0)), name="central NSC mass increment")
+        delta_stellar_arrival = check_finite_non_negative(float(event.get("delta_M_star_arrived_1pc", event.get("delta_M_NSC", 0.0))), name="1 pc stellar arrival increment")
         delta_smbh_init = check_finite_non_negative(float(event.get("delta_M_SMBH_init", 0.0)), name="central initial BH increment")
         delta_smbh_entry = check_finite_non_negative(float(event.get("delta_M_SMBH_entry", 0.0)), name="central entry BH increment")
         delta_smbh_current = check_finite_non_negative(
             float(event.get("delta_M_SMBH_current", event.get("delta_M_SMBH_entry", 0.0))),
             name="central current BH increment",
         )
-        running_nsc += delta_nsc
+        running_stellar_arrivals += delta_stellar_arrival
         running_smbh_init += delta_smbh_init
         running_smbh_entry += delta_smbh_entry
         running_smbh_current += delta_smbh_current
         new_event = dict(event)
-        new_event["M_NSC"] = float(running_nsc)
+        # Read older raw deltas without treating the legacy total as a 6 pc measurement.
+        new_event.pop("delta_M_NSC", None)
+        new_event.pop("M_NSC", None)
+        new_event["delta_M_star_arrived_1pc"] = delta_stellar_arrival
+        new_event["M_star_arrived_1pc"] = float(running_stellar_arrivals)
         new_event["M_SMBH_init"] = float(running_smbh_init)
         new_event["M_SMBH_entry"] = float(running_smbh_entry)
         new_event["M_SMBH_current"] = float(running_smbh_current)
@@ -2268,7 +2275,7 @@ def _evolve_one_segmented_branch_task(
             ),
             f_Eddington=eddington_ratio if EddingtonMode == "continuous" else 0.0,
         ))
-        check_finite_non_negative(float(child_result.M_NSC), name="child-branch NSC mass")
+        check_finite_non_negative(float(child_result.M_star_arrived_1pc), name="child-branch cumulative 1 pc stellar arrivals")
         if child_smbh_current > 0.0:
             event_order += 1
             central_deltas.append(
@@ -2277,7 +2284,7 @@ def _evolve_one_segmented_branch_task(
                     "status": 0,
                     "t_cosmic_gyr": float(event.t_merge_gyr),
                     "redshift": float(event.z_merge),
-                    "delta_M_NSC": 0.0,
+                    "delta_M_star_arrived_1pc": 0.0,
                     "delta_M_SMBH_init": check_finite_non_negative(
                         float(child_result.M_SMBH_init),
                         name="child-branch initial BH mass",
@@ -2610,12 +2617,12 @@ def _evolve_one_segmented_branch_task(
             ),
             f_Eddington=eddington_ratio,
         ))
-        M_NSC_branch = check_finite_non_negative(float(cumulative[-1]["M_NSC"]), name="branch NSC mass")
+        arrived_mass_branch = check_finite_non_negative(float(cumulative[-1]["M_star_arrived_1pc"]), name="branch cumulative 1 pc stellar arrivals")
         M_SMBH_init_branch = check_finite_non_negative(float(cumulative[-1]["M_SMBH_init"]), name="branch initial BH mass")
         M_SMBH_entry_branch = check_finite_non_negative(float(cumulative[-1]["M_SMBH_entry"]), name="branch entry BH mass")
     else:
         M_SMBH_current = 0.0
-        M_NSC_branch = 0.0
+        arrived_mass_branch = 0.0
         M_SMBH_init_branch = 0.0
         M_SMBH_entry_branch = 0.0
     return SegmentedBranchResult(
@@ -2624,7 +2631,7 @@ def _evolve_one_segmented_branch_task(
         survivors=survivors,
         depo_imports=depo_imports,
         central_history=cumulative,
-        M_NSC=M_NSC_branch,
+        M_star_arrived_1pc=arrived_mass_branch,
         M_SMBH_init=M_SMBH_init_branch,
         M_SMBH_entry=M_SMBH_entry_branch,
         M_SMBH_current=M_SMBH_current,
@@ -3630,6 +3637,7 @@ def main() -> None:
             "final_smbh_mass_source": "stored MPB central BH state",
             "unmerged_satellite_policy": "Retain GCs in their local host through final_redshift; satellite centers contribute only to total BH inventory until merger.",
             "central_stellar_mass_column": "M_NSC",
+            "M_star_arrived_1pc_definition": "Cumulative ordinary stellar mass at local sink entry, before subsequent aging. Not the 6 pc aperture mass.",
             "central_bh_mass_column": "M_SMBH_final",
             "final_gc_stellar_mass_column": "M_GC_final",
             "m_gc_final_total_msun_definition": (
@@ -3639,7 +3647,7 @@ def main() -> None:
             "M_NSC_definition": (
                 "Cumulative evolved deposited stellar mass sampled from m_star_with_evo_msun inside "
                 f"{float(NSC_RAD_PC):g} pc. The fixed 0-1 pc sink/bin edge is included through the "
-                "deposited radial bookkeeping, not through a separate public sunk-stellar column."
+                "deposited radial profile. With SMS enabled, also include living products at the sink. Never add M_star_arrived_1pc."
             ),
             "M_IMBH_init_definition": "Initial IMBH seed mass assigned at GC formation.",
             "M_IMBH_final_definition": "Final GC-line BH mass without non-central Eddington growth; for sunk rows this is the central drop-in mass.",
