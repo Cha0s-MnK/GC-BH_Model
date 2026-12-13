@@ -42,3 +42,14 @@ def test_signed():
         np.testing.assert_allclose(q.model_km_s,q.r_pc)
         np.testing.assert_allclose(q.v_km_s,[-7.67,-7.52,10.98,4.21,-50,50,-20,-57,57,20])
         assert (q.filter(regex="_err_")>0).all().all()
+
+
+def test_rotation_rankings():
+    from scan_qso1 import Winners
+    table = pd.DataFrame({
+        "halo_id_z0": [17, 20, 3, 5, 21, 100],
+        "M_UV": [-15, -16, -16.98, np.nan, -13, -16],
+        "rotation_score": [31, 93, 0, 0, 93, np.nan],
+        "max_rms": [50, 15, 0, 0, 15, 0],
+    })
+    assert Winners(table=table.iloc[::-1]) == {"rotation_score": 17, "max_rms": 20}

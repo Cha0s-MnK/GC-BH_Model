@@ -405,12 +405,14 @@ def score_fig01_candidate_haloes(z_rows, deposit_profile, final_gc, uv_calibrati
 
     lookback_qso1 = _lookback_to_z0_gyr(7.04)
     rows = []
+    gc_groups = final_gc.groupby("halo_id_z0", sort=False)
     for row in z_rows.sort_values("halo_id_z0").itertuples(index=False):
         halo_id = int(row.halo_id_z0)
         nsc_mass = float(row.nsc_mass_msun)
         central_bh = float(row.central_bh_mass_final_msun)
         formed_mass = interpolate_formed_mass_inside_aperture(deposit_profile, halo_id)
-        contributors, contributor_reason = select_qso1_gc_contributors(final_gc, halo_id, lookback_qso1)
+        halo_gc = gc_groups.get_group(halo_id) if halo_id in gc_groups.indices else final_gc.iloc[:0]
+        contributors, contributor_reason = select_qso1_gc_contributors(halo_gc, halo_id, lookback_qso1)
         uv = estimate_old_nsc_uv_mag(formed_mass, contributors, lookback_qso1, uv_calibration)
         missing = []
         if not np.isfinite(formed_mass) or formed_mass <= 0.0:
@@ -1278,7 +1280,10 @@ parser.add_argument("--plot-dir", type=Path, default=None, help="Output plot dir
 parser.add_argument("--weights", type=Path, help="Descendant weights CSV for a probability sample")
 parser.add_argument("--tree-dir", type=Path)
 parser.add_argument("--uv-library", choices=["bc03","fsps"], default="bc03")
-parser.add_argument("--population-only", action="store_true")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--population-only", action="store_true")
+mode.add_argument("--rotation-only", action="store_true",
+                  help="Export QSO1 profiles, background and scores without population plots.")
 args = parser.parse_args()
 if args.uv_library == "fsps":
     UV_MODEL_SPECS = (
@@ -1336,7 +1341,9 @@ for table in (summary, final_gc):
 output_counts = {key: int(value) for key, value in lookup["simulation_key"].value_counts().to_dict().items()}
 context = {"lookup":lookup,"manifest_counts":manifest_counts,"output_counts":output_counts,"volume_tng50_cmpc3":float(volumes["tng50_1_dark"])}
 print(f"TNG50 sample {len(lookup)}/{len(manifest)}, volume {context['volume_tng50_cmpc3']:.12g} cMpc^3.")
-if weight_by_halo is None:
+if args.rotation_only:
+    pass
+elif weight_by_halo is None:
     print("Subset without --weights. Skipping number density and LF.")
 else:
     # These population plots use all available redshifts, before the QSO1-only cuts.
@@ -1393,13 +1400,35 @@ for uv_mode, uv_path in UV_MODEL_SPECS:
 selection_uv_calibration = uv_calibrations[0]
 
 z_mask = np.isfinite(summary["redshift"]) & (np.abs(summary["redshift"] - 7.04) < FIG01_REDSHIFT_ATOL)
-z_rows = summary.loc[z_mask].sort_values("halo_id_z0").reset_index(drop=True)
+# A short run can include both z=7 and its endpoint (e.g. 6.99).
+# Use one common saved epoch, preferring the closer one to the target.
+z_rows = summary.loc[z_mask]
+if not z_rows.empty:
+    epoch = min(z_rows.redshift.unique(), key=lambda z: (abs(z - 7.04), -z))
+    z_rows = z_rows.loc[z_rows.redshift == epoch].sort_values("halo_id_z0").reset_index(drop=True)
+    if z_rows.halo_id_z0.duplicated().any():
+        raise ValueError("Duplicate halo at the selected QSO1 epoch")
 if z_rows.empty:
     print("Kong+2027b Figs. 01-04 skipped: no saved rows satisfy the z=7.04 selection.")
     sys.exit(0)
 deposit_path = out_dir / "depos.dat"
 try:
-    deposit_table = _read_headered_whitespace_table(deposit_path)
+    if args.rotation_only:
+        # Keep the recorded snapshot for each halo without loading every epoch.
+        targets = z_rows.set_index("halo_id_z0").deposit_sample_lookback_gyr
+        with deposit_path.open() as stream:
+            names = stream.readline().lstrip("#").split()
+        blocks = []
+        for chunk in pd.read_csv(deposit_path, sep=r"\s+", comment="#", names=names, chunksize=200000):
+            times = chunk.halo_id_z0.map(targets)
+            # The global nearest snapshot is among these per-chunk minima.
+            delta = (chunk.lookback_time_gyr - times).abs()
+            nearest = delta.groupby(chunk.halo_id_z0).transform("min")
+            keep = times.isna() | (delta <= nearest + 1e-8)
+            blocks.append(chunk.loc[keep].copy())
+        deposit_table = pd.concat(blocks, ignore_index=True) if blocks else pd.DataFrame()
+    else:
+        deposit_table = _read_headered_whitespace_table(deposit_path)
 except pd.errors.EmptyDataError:
     deposit_table = pd.DataFrame()
 if len(deposit_table):
@@ -1481,6 +1510,8 @@ pd.DataFrame(background_by_halo.values()).drop(columns="tree_path").to_csv(plot_
 score_table, best = score_fig01_candidate_haloes(eligible_z_rows, eligible_deposit, final_gc, selection_uv_calibration, background_by_halo)
 if best is None:
     print("No UV-faint candidate with finite rotation score.")
+    sys.exit(0)
+if args.rotation_only:
     sys.exit(0)
 fig01 = plot_fig01_rotation_curve(points, curves, eligible_z_rows, eligible_deposit, best, background_by_halo)
 print(f"Fig. 01 z selection: N={len(eligible_z_rows)}, z range={float(np.min(eligible_z_rows['redshift'])):.3f}-{float(np.max(eligible_z_rows['redshift'])):.3f}.")

@@ -1,0 +1,11 @@
+component,r_pc,r_err_low_pc,r_err_high_pc,v_km_s,v_err_low_km_s,v_err_high_km_s,source_kind,source_note,model_km_s,residual_km_s,fiducial
+resolved_kinematics,-138.27,20.68,20.68,-7.67,4.37,4.37,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,-48.03327256630779,-40.363272566307785,True
+resolved_kinematics,-89.87,3.97,3.97,-7.52,8.11,8.11,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,-47.96355050616388,-40.443550506163874,True
+resolved_kinematics,93.4,4.36,4.36,10.98,15.9,15.9,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,47.80553906181337,36.82553906181337,True
+resolved_kinematics,155.83,32.19,32.19,4.21,9.14,9.14,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,48.74767823675218,44.53767823675218,True
+spectroastrometry,-12.0,2.0,2.0,-50.0,6.0,6.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,-99.47993683327564,-49.479936833275644,True
+spectroastrometry,12.0,2.0,2.0,50.0,6.0,6.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,99.47993683327564,49.479936833275644,True
+spectroastrometry_fine,-48.0,10.0,10.0,-20.0,10.0,10.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,-55.1576467572506,-35.1576467572506,False
+spectroastrometry_fine,-16.0,18.0,18.0,-57.0,6.0,6.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,-87.50994594410285,-30.509945944102853,False
+spectroastrometry_fine,16.0,18.0,18.0,57.0,6.0,6.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,87.50994594410285,30.509945944102853,False
+spectroastrometry_fine,48.0,10.0,10.0,20.0,10.0,10.0,vector_digitized,Nature 653 p.1019 Fig.2; plotted coordinates and full bar lengths; doi:10.1038/s41586-026-10579-4,55.1576467572506,35.1576467572506,False
