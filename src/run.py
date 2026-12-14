@@ -2895,13 +2895,6 @@ def _evolve_one_segmented_halo_task(
     r_final = np.zeros(n_halo, dtype=float)
     M_IMBH_final = np.zeros(n_halo, dtype=float)
     if SMSOptions is not None:
-        for Result in results_by_branch.values():
-            for Record in Result.SMSRecords or ():
-                Index = int(Record["GlobalIndex"])
-                if Record["State"] == "nuclear" and Record["Collapsed"] and Index in final_records:
-                    Values = list(final_records[Index])
-                    Values[4] = float(Record["CollisionProductBirthMsun"])
-                    final_records[Index] = tuple(Values)
         Payload = {
             "MPBBranchId": int(mpb_branch),
             "Branches": [Result.SMSBranch for Result in results_by_branch.values()],
@@ -3157,7 +3150,8 @@ def _run_single_ns_pipeline(
     if SMSOptions is not None:
         EndGyr = Redshift2CosmicAge(z=float(FinalZ), time_unit="Gyr")
         for Index, Birth in SMSBirths.items():
-            if Birth["CollisionProductBirthMsun"] > 0.0 and EndGyr < Birth["CollapseTimeGyr"]:
+            if (Birth["CollisionProductBirthMsun"] > 0.0 and EndGyr < Birth["CollapseTimeGyr"]
+                    and M_IMBH_final[Index] == 0.0):
                 all_rows[Index, 12] = 0.0
     allcat = _build_allcat_table(
         all_rows,
@@ -3587,6 +3581,7 @@ def main() -> None:
                 if args.EddingtonMode == "episodic" else "existing continuous central growth"
             ),
             "Eddington_accretion_scope": (
+                "central and off-nuclear BHs share host episodes" if os.getenv("GCBH_OFFNUCLEAR") == "1" else
                 "central BH state only; IMBHs inside GCs and non-central wandering IMBHs do not accrete"
             ),
             "Eddington_varepsilon": float(Eddington_varepsilon),
@@ -3650,7 +3645,8 @@ def main() -> None:
                 "deposited radial profile. With SMS enabled, also include living products at the sink. Never add M_star_arrived_1pc."
             ),
             "M_IMBH_init_definition": "Initial IMBH seed mass assigned at GC formation.",
-            "M_IMBH_final_definition": "Final GC-line BH mass without non-central Eddington growth; for sunk rows this is the central drop-in mass.",
+            "OffNuclearAccretion": os.getenv("GCBH_OFFNUCLEAR") == "1",
+            "M_IMBH_final_definition": "Final GC-line BH mass; for sunk rows this is the central drop-in mass.",
             "M_IMBH_init_tot_definition": "Sum of initial IMBH seed masses over all seeded GC rows.",
             "M_IMBH_final_tot_definition": "Total BH inventory at final_redshift: MPB central BH, central BHs in unmerged satellites, and seeded non-sunk GC-line BHs.",
             "M_SMBH_init_definition": "Sum of initial seed masses for BHs that enter or are born in the central region.",
@@ -3686,10 +3682,10 @@ def main() -> None:
                                "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",
                                "StatusMinus2Definition": "Nuclear arrival of a bare protected carrier; inspect SMS state.",
                                "CompactBranchFiles": os.getenv("GCBH_COMPACT") == "1",
-                               "InitialSeedDefinition": "Actual seed formed by final_z; authoritative clocks/events are in sms_birth.csv and sms_events.csv.",
+                               "InitialSeedDefinition": "sms_birth.csv gives planned clocks. Early sink events override them in the branch records.",
                                "MGCFinalDefinition": "Ordinary bound stars only; live SMS and actual BH masses are separate.",
-                               "NSCDefinition": "Deposited ordinary stars within 6 pc plus live SMSs delivered to the 1 pc sink.",
-                               "NuclearMerger": "Instantaneous, mass-conserving IMBH incorporation at collapse or later arrival.",
+                               "NSCDefinition": "Ordinary stars within 6 pc. Live products collapse on entry to the 1 pc sink.",
+                               "NuclearMerger": "Collapse at min(natural lifetime, arrival). A carrier merges at the 1 pc sink with its actual BH mass.",
                                "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
         metadata["ExportNodes"] = os.getenv("GCBH_NODES") == "1"
         metadata["FormationSeed"] = os.getenv("GCBH_SEED")

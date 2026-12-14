@@ -23,6 +23,7 @@ import warnings
 warnings.simplefilter("always")
 from dataclasses import dataclass
 from pathlib import Path
+from functools import lru_cache
 from scipy import optimize, special
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -170,6 +171,19 @@ def read_haloevo_mpb(path: Path, *, KeepTreeIds: bool = False) -> np.ndarray:
         return np.zeros((0, 9 if KeepTreeIds else 5), dtype=object if KeepTreeIds else float)
     return np.asarray(rows, dtype=object if KeepTreeIds else float)
 
+@lru_cache(maxsize=128)
+def BackgroundTerms(Mv_1e9Msun, t_Gyr):
+    p, b = Sersic_coefs(2.2)
+    z    = CosmicAge2Redshift(t=t_Gyr, time_unit="Gyr")
+    Mvir = Mv_1e9Msun * 1.0e9
+
+    #c_vir = 10 ** 0.971 / ((Mv_1e9Msun * ReducedH0 / 1.0e3) ** 0.094)
+    c_vir = halo_concn_IshiyamaP2021(Mhalo=Mvir, z=z)
+    check_finite_positive(c_vir, name="Halo virial concentration c_vir")
+    Rs = Rv(Mhalo=Mvir, z=z) / c_vir
+    check_finite_positive(Rs, name="Halo scale radius in kpc Rs")
+    return p, b, Mvir, c_vir, Rs, Mstar_SMHM(Mhalo=Mvir, z=z)
+
 def rho_bkgd(r_kpc: float, SersicReff_kpc: float, Mv_1e9Msun: float, t_Gyr: float, tun: Tunables) -> float:
     check_finite_positive(r_kpc, name="Radius in kpc r_kpc")
     check_finite_positive(SersicReff_kpc, name="Sersic effective radius in kpc SersicReff_kpc")
@@ -183,18 +197,10 @@ def rho_bkgd(r_kpc: float, SersicReff_kpc: float, Mv_1e9Msun: float, t_Gyr: floa
             stacklevel=2,
         )
 
-    p, b = Sersic_coefs(2.2)
-    z    = CosmicAge2Redshift(t=t_Gyr, time_unit="Gyr")
-    Mvir = Mv_1e9Msun * 1.0e9
-
-    #c_vir = 10 ** 0.971 / ((Mv_1e9Msun * ReducedH0 / 1.0e3) ** 0.094)
-    c_vir = halo_concn_IshiyamaP2021(Mhalo=Mvir, z=z)
-    check_finite_positive(c_vir, name="Halo virial concentration c_vir")
-    Rs = Rv(Mhalo=Mvir, z=z) / c_vir
-    check_finite_positive(Rs, name="Halo scale radius in kpc Rs")
+    p, b, Mvir, c_vir, Rs, Mstar = BackgroundTerms(Mv_1e9Msun, t_Gyr)
     dPhiNFW_dr = G_kpc * Mvir / (math.log(1.0 + c_vir) - c_vir / (1.0 + c_vir)) * (math.log(1.0 + r_kpc / Rs) / (r_kpc * r_kpc) - 1.0 / ((Rs + r_kpc) * r_kpc))
 
-    Mstar_encl = Mstar_SMHM(Mhalo=Mvir, z=z) * special.gammainc(2.2 * (3.0 - p), b * (r_kpc / SersicReff_kpc) ** (1.0 / 2.2))
+    Mstar_encl = Mstar * special.gammainc(2.2 * (3.0 - p), b * (r_kpc / SersicReff_kpc) ** (1.0 / 2.2))
     return check_finite_positive(3.0 / (4.0 * PI * r_kpc ** 3) * ((r_kpc ** 2) / G_kpc * np.abs(dPhiNFW_dr) + Mstar_encl),
                                  name="Background density in M☉/kpc³ rho_bg")
 
@@ -1050,7 +1056,22 @@ def evolve_single_halo(
         t_depo_age[i] = t_tgt
         return bound_loss
 
+    FastWind = None
+    if os.getenv("GCBH_FAST_WINDS") == "1":
+        import ctypes
+        FastWind = ctypes.CDLL(str(Path(__file__).with_name("winds.so"))).age
+        FastWind.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                             np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")] + [
+                             np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")]*7
+        FastWind.restype = None
+
     def age_inactive_deposits(t_target_gyr: float) -> None:
+        if FastWind is not None:
+            idx = np.flatnonzero((status != STAT_ALIVE) & (m_sumbin_total[:, 2] > 0.0))
+            if idx.size:
+                FastWind(len(idx), tun.binnub, min(t_target_gyr, t_end), idx, t_depo_age,
+                         t_gc_init, m_gc_init, m_imbh_init, depo, m_sumbin_total, m_sumgc_total)
+            return
         # Select in NumPy, then age the same eligible rows in ascending order.
         for j in np.flatnonzero((status != STAT_ALIVE) & (m_sumbin_total[:, 2] > 0.0)):
             age_deposited_stars(j, float(t_target_gyr), 0.0)
@@ -1081,6 +1102,15 @@ def evolve_single_halo(
         t_event = min(max(float(t_event_gyr), 1.0e-12), t_end)
         # Collapse is committed first at a tied sink/collapse boundary.
         ApplySMSCollapses(TimeGyr=t_event)
+        if SMSMass is not None and SMSMass[i] > 0:
+            index = int(global_gc_index[i])
+            record = SMSState["Records"][index]
+            record.update(ArrivalTimeGyr=t_event, CurrentRadiusKpc=0.0,
+                          CollapseTimeGyr=t_event, BHFormationTimeGyr=t_event)
+            SMSState["Events"].append({**record, "Event": "nuclear_arrival", "TimeGyr": t_event})
+            # Collapse on the carrier, then use the ordinary sink bookkeeping once.
+            Queue.append((t_event, index))
+            ApplySMSCollapses(TimeGyr=t_event)
         advance_central_bh_to(t_event)
         if HalfMassRadiiPc is not None and HalfMassRadiiPc[i] > 0.0:
             write_trace_row(i, "sink_pre_clear")
@@ -1104,8 +1134,6 @@ def evolve_single_halo(
             Record["State"] = "nuclear"
             Record["ArrivalTimeGyr"] = t_event
             Record["CurrentRadiusKpc"] = 0.0
-            if SMSMass[i] > 0.0:
-                SMSState["Events"].append({**Record, "Event": "nuclear_arrival", "TimeGyr": t_event})
             SampleSMSRecord(Index=i, TimeGyr=t_event)
         if HasSMSOrigin(Index=i) and bh_1e5 > 0.0:
             SMSState["Events"].append({
@@ -1217,6 +1245,8 @@ def evolve_single_halo(
         while Queue and Queue[-1][0] <= TimeGyr:
             _, Index = Queue.pop()
             Record = SMSState["Records"][Index]
+            if Record["Collapsed"]:  # superseded natural collapse
+                continue
             MassMsun = float(Record["LiveMassMsun"])
             CollapseGyr = float(Record["CollapseTimeGyr"])
             if CollapseGyr < Record["HostStartGyr"]:
@@ -1267,7 +1297,7 @@ def evolve_single_halo(
             "OrdinaryMassMsun": 1.0e5 * remaining_stellar_mass(Index),
             "LiveMassMsun": (Record["CollisionProductBirthMsun"]
                             if TimeGyr < Record["CollapseTimeGyr"] else 0.0),
-            "ActualBHMassMsun": (Record["SeedPredictedMsun"] if
+            "ActualBHMassMsun": (float(m_imbh[Index])*1e5 if
                                  Record["BHFormationTimeGyr"] is not None
                                  and Record["BHFormationTimeGyr"] <= TimeGyr else 0.0),
             "State": Record["State"], "Collapsed": TimeGyr >= Record["CollapseTimeGyr"]})
@@ -1383,6 +1413,30 @@ def evolve_single_halo(
             DtGyr *= 0.5
         raise ValueError("GC structure timestep failed to converge: "
                          + gc_warning_context(Index, "radius_step"))
+
+    GrowOutside = os.getenv("GCBH_OFFNUCLEAR") == "1"
+    @lru_cache(maxsize=2048)
+    def Exposure(t):
+        return ActiveAccretionTime(StartGyr=0., EndGyr=t, AccretionEpisodes=AccretionEpisodes)
+
+    def GrowCarrier(i, end):
+        if not GrowOutside or m_imbh[i] <= 0:
+            return
+        start = float(t_gc[i])
+        # A tied sink can commit all collapses at a block edge before the
+        # final orbital step of another carrier at the same edge.
+        if SMSState is not None:
+            record = SMSState["Records"].get(int(global_gc_index[i]))
+            if record and record["BHFormationTimeGyr"] is not None:
+                start = max(start, record["BHFormationTimeGyr"])
+        if start >= end:
+            return
+        active = (Exposure(end) - Exposure(start) if EddingtonMode == "episodic" else end - start)
+        if active > 0:
+            new = grow_eddington_mass_msun(M_BH=m_imbh[i]*1e5, dt_Gyr=active,
+                                            f_Eddington=eddington_ratio)/1e5
+            m_gc[i] += new - m_imbh[i]
+            m_imbh[i] = new
 
     def prepare_gc_step(
         i: int,
@@ -1563,6 +1617,7 @@ def evolve_single_halo(
             if not reaches_sink:
                 r_gc[i] = max(0.0, r_gc[i] - dt_gc[i] * rdot_now)
                 bin_gc[i] = assign_bin_fast(r_gc[i], log_r_min, inv_log_span, tun.binnub)
+            GrowCarrier(i, t_step)
             t_gc[i] += dt_gc[i]
 
             b = int(bin_gc[i])
@@ -1664,6 +1719,7 @@ def evolve_single_halo(
             if not reaches_sink:
                 r_gc[i] = max(0.0, r_gc[i] - dt_gc[i] * rdot_now)
                 bin_gc[i] = assign_bin_fast(r_gc[i], log_r_min, inv_log_span, tun.binnub)
+            GrowCarrier(i, t_r)
             t_gc[i] = t_r
 
             b = int(bin_gc[i])

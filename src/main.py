@@ -352,7 +352,9 @@ def gc_sersic_sampling(gc_list, mass_sum, halomass, redshift, re_kpc, re_source,
     m_tot = 0.0
     for gc in gc_list:
         m_tot += gc.mass
-        enclosed_mass_fraction_raw = (m_tot - 0.5*gc.mass)/mass_sum
+        # A singleton spans the entire CDF. Keep multi-cluster mass strata unchanged.
+        enclosed_mass_fraction_raw = (RadiusRNG.random() if len(gc_list) == 1
+                                      else (m_tot - 0.5*gc.mass)/mass_sum)
         if((not np.isfinite(enclosed_mass_fraction_raw)) or (enclosed_mass_fraction_raw <= 0.0) or (enclosed_mass_fraction_raw >= 1.0)):
             enclosed_mass_fraction = np.clip(enclosed_mass_fraction_raw, 1.0e-12, 1.0-1.0e-12) if np.isfinite(enclosed_mass_fraction_raw) else 1.0e-12
             print(
@@ -808,6 +810,9 @@ for tree_entry in formation_tree_entries:
     # Go through each halo along the tree and look for events satisfying Rm > p3.
     if "GCBH_SEED" in os.environ:
         np.random.seed(np.random.SeedSequence([int(os.environ["GCBH_SEED"]),hid_num]).generate_state(4))
+    # Independent stream preserves all subsequent formation draws.
+    RadiusRNG = np.random.default_rng([int(os.environ["GCBH_SEED"]), hid_num, 1]
+                                      if "GCBH_SEED" in os.environ else None)
     IndexById = {}
     for Pos, Id in enumerate(subid):
         IndexById.setdefault(int(Id),Pos)
