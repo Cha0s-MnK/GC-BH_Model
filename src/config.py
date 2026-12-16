@@ -792,7 +792,7 @@ def AddSMSArguments(*, Parser):
     Parser.add_argument("--SMS-lifetime-myr", dest="SMSLifetimeMyr", type=float,
                         default=3.0, help="Positive luminous SMS lifetime in Myr.")
     Parser.add_argument("--SMS-temperature-k", dest="SMSTemperatureK", type=float,
-                        default=6000.0, help="Positive effective SMS temperature in kelvin.")
+                        default=5000.0, help="Positive effective SMS temperature in kelvin.")
     Parser.add_argument("--BH-temperature-k", dest="BHTemperatureK", type=float,
                         default=5000.0, help="Positive reprocessed nuclear-BH temperature in kelvin.")
     Parser.add_argument("--LRD-config", default=None, help="Optional versioned observation profile; selection is deferred in phase one.")
