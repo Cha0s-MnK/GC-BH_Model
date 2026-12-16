@@ -171,6 +171,41 @@ def read_haloevo_mpb(path: Path, *, KeepTreeIds: bool = False) -> np.ndarray:
         return np.zeros((0, 9 if KeepTreeIds else 5), dtype=object if KeepTreeIds else float)
     return np.asarray(rows, dtype=object if KeepTreeIds else float)
 
+def WindKernel():
+    """Use the C implementation by default and allow explicit Python runs."""
+    return None if os.getenv("GCBH_FAST_WINDS", "1") == "0" else _LoadWindKernel()
+
+@lru_cache(maxsize=1)
+def _LoadWindKernel():
+    import ctypes
+    import hashlib
+    import platform
+    import subprocess
+    import tempfile
+
+    Source = Path(__file__).with_name("winds.c")
+    try:
+        Key = hashlib.sha256(Source.read_bytes() + platform.platform().encode()).hexdigest()
+        Cache = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "GC-BH_Model"
+        Library = Cache / f"winds-{Key}.so"
+        if not Library.exists():
+            Cache.mkdir(parents=True, exist_ok=True)
+            # publish only a complete library when multiple jobs start together
+            with tempfile.TemporaryDirectory(dir=Cache) as Work:
+                Built = Path(Work) / "winds.so"
+                subprocess.run(["cc", "-O3", "-ffp-contract=off", "-shared", "-fPIC",
+                                str(Source), "-lm", "-o", str(Built)], check=True)
+                Built.replace(Library)
+        Kernel = ctypes.CDLL(str(Library)).age
+        Kernel.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                           np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")] + [
+                           np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")] * 7
+        Kernel.restype = None
+        return Kernel
+    except (OSError, subprocess.CalledProcessError, AttributeError) as Error:
+        warnings.warn(f"C wind kernel unavailable, using Python: {Error}", RuntimeWarning)
+        return None
+
 @lru_cache(maxsize=128)
 def BackgroundTerms(Mv_1e9Msun, t_Gyr):
     p, b = Sersic_coefs(2.2)
@@ -1056,14 +1091,8 @@ def evolve_single_halo(
         t_depo_age[i] = t_tgt
         return bound_loss
 
-    FastWind = None
-    if os.getenv("GCBH_FAST_WINDS") == "1":
-        import ctypes
-        FastWind = ctypes.CDLL(str(Path(__file__).with_name("winds.so"))).age
-        FastWind.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double,
-                             np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")] + [
-                             np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")]*7
-        FastWind.restype = None
+    FastWind = WindKernel()
+    if FastWind is not None:
         # 13-column formation tables can carry object-typed masses.
         WindBirthMass = np.ascontiguousarray(m_gc_init, dtype=np.float64)
 
@@ -1239,7 +1268,6 @@ def evolve_single_halo(
         return drdt_DF, False
 
 
-    Compact = os.getenv("GCBH_COMPACT") == "1"
     Queue = sorted(((r["CollapseTimeGyr"], i) for i,r in SMSState["Records"].items()
                     if not r["Collapsed"]), reverse=True) if SMSState else []
     def ApplySMSCollapses(*, TimeGyr):
@@ -1291,8 +1319,6 @@ def evolve_single_halo(
             return
         if Record["State"] != "nuclear":
             Record["CurrentRadiusKpc"] = float(r_gc[Index])
-        if Compact and TimeGyr >= Record["CollapseTimeGyr"]:
-            return
         SMSState["Samples"].append({
             "BranchId": SMSState["BranchId"], "GlobalIndex": int(global_gc_index[Index]),
             "TimeGyr": float(TimeGyr), "RadiusKpc": float(Record["CurrentRadiusKpc"]),

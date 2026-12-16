@@ -8,9 +8,11 @@
 
 ## 加速与复现
 
-- 默认使用 Python。按 [编译说明](PROJ.md#最小验证) 生成 `src/winds.so`，运行时设置 `GCBH_FAST_WINDS=1` 才调用 C。它只更新已停止轨道演化的对象在各径向壳层沉积的恒星质量，按同一恒星演化失重公式更新壳层和总量。此次修复了 13 列输入质量数组类型不兼容的问题。独立的背景缓存自动复用最近 128 组晕质量和宇宙年龄对应的背景量。
-- 为复现星团形成，在运行命令前设置 `GCBH_SEED=1212`。每个 halo 用种子与自身编号生成随机序列，单星团半径使用独立序列。1212 是示例值。保留相同的输入树、代码版本、环境和参数，以及输出中的 `run_metadata.json`。其中 FormationSeed、FastWinds 和 SMS.MinProductMassMsun（开启 SMS 时）分别记录种子、加速开关和前身星下限。
-- `GCBH_COMPACT=1` 只用于精简 SMS 输出，省略部分记录，无法替代完整诊断。常规运行无需设置。
+- 默认启用 C 恒星风计算。首次运行调用系统 `cc` 编译 `src/winds.c`，缓存到 `$XDG_CACHE_HOME/GC-BH_Model`，未设置缓存根目录时使用 `~/.cache/GC-BH_Model`。源码或平台标识改变后重新构建。编译或加载失败会警告并使用 Python，也可设置 `GCBH_FAST_WINDS=0` 手动关闭。它只加速已停止轨道演化的对象所沉积恒星的失重计算。背景缓存独立保留，复用最近 128 组晕质量和宇宙年龄对应的背景量。
+- `src/run.py` 和 `src/main.py` 统一使用 `--seed`，默认 1212，允许非负整数。旧环境变量 GCBH_SEED 不再读取。每个 halo 用种子与自身编号生成随机序列，单星团半径使用独立序列。独立选树脚本 `src/sample_trees.py` 也接受 `--seed`，选树和形成分别指定。比较不同形成种子时请固定树样本。
+- 已取消 GCBH_COMPACT。启用 `--SMS` 就写出完整的出生、状态、事件、轨道采样、分支历史、本征光度和连续谱。磁盘占用增加。缺失的历史轨道采样需要重跑才能取得。未开启 SMS 的运行不增加这些输出。
+- 保存输入树、代码版本、环境、参数和 `run_metadata.json`。FormationSeed 现在为整数，FastWinds 记录是否成功启用 C。旧运行若已用 1212 和完整输出，无需仅因这一更新重跑。
+- 本次验证采用 TNG50-1-Dark 的 file_index 691、731、470，终点 z=3.99。默认运行与显式种子 1212 的 Python 运行均形成 155 个星团，除元数据外全部 16 个文件逐字节一致。种子 87 形成 154 个星团。此小样本只用于软件验证。
 
 ## 本日较早的模型更新
 
@@ -28,7 +30,7 @@
 
 ```bash
 python src/run.py --tree-dir TREE_DIR --output NEW_OUTPUT \
-    --accretion-time 20.0 --disrupt Jacobi --Eddington-mode episodic --Eddington 1.0 --ex-situ tide --f_h time --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.2 --p2 7.0 --p3 0.5 --r_h evo --ts-m 0.2 --ts-r 0.2 --SMS
+    --seed 1212 --accretion-time 20.0 --disrupt Jacobi --Eddington-mode episodic --Eddington 1.0 --ex-situ tide --f_h time --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.2 --p2 7.0 --p3 0.5 --r_h evo --ts-m 0.2 --ts-r 0.2 --SMS
 ```
 
 吸积窗为固定 20 Myr。终点默认按研究基线取 z=1.9，仅比较 z≥4 的数据时可改为 3.99。

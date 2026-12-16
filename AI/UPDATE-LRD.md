@@ -6,7 +6,7 @@
 |---|---|
 | src/main.py、config.py | 修正逐星团 Sérsic 抽样，向量化 Schechter 累积分布，按 halo 固定随机序列，支持先回放高红移再延伸。 |
 | src/evo.py、sms.py | 跟踪 SMS 形成、风损失、入核、坍缩与 BH 接续。普通恒星、存活 SMS 和 BH 分账。外来沉积到合并时才生效，按当时可用轨道和沉积状态取样。 |
-| src/run.py | 支持节点导出、压缩分支、中央事件与运行元数据。GCBH_NODES、GCBH_COMPACT、GCBH_GAS_VETO 仅在值为 1 时开启。优先读取 fixed_trees 与 TNG50 快照表，兼容旧文件名。 |
+| src/run.py | 支持节点导出、完整 SMS 诊断、中央事件与运行元数据。GCBH_NODES、GCBH_GAS_VETO 仅在值为 1 时开启。优先读取 fixed_trees 与 TNG50 快照表，兼容旧文件名。 |
 | src/sample_trees.py、plot/sampling.py | 按后代质量分五层抽 24、18、12、6、3 棵，权重为各层 N/n。核对 ID、树文件、模拟、权重和总数。全样本默认单位权重，未提供权重的子集跳过数密度和 LF。 |
 | plot/plot_Kong+2027b.py、check_DM.py | 四分量旋转曲线及 NFW 独立积分核对、UV 孔径、宿主分布、并合史、活动 BH 数密度和 LF。导出逐 halo 贡献，重建吸积时间窗。原总速度已含 DM，本次增加显式校验。 |
 | data/lrd、plot/build_catalog.py | 汇总 9 篇工作共 81 个观测点，保留来源、红移、误差界及上限。附 BC03、滤光片和参考结果。 |
@@ -33,8 +33,8 @@ python plot/check_DM.py --plot-dir _plots_Kong
 
 ```bash
 python src/sample_trees.py --output _sample63
-GCBH_SEED=1212 GCBH_REPLAY_Z=4 GCBH_NODES=1 GCBH_COMPACT=1 GCBH_GAS_VETO=0 \
-python src/run.py --tree-dir _sample63 --output _run63 --N_S 2 --p2 7 --SMS \
+GCBH_REPLAY_Z=4 GCBH_NODES=1 GCBH_GAS_VETO=0 \
+python src/run.py --seed 1212 --tree-dir _sample63 --output _run63 --N_S 2 --p2 7 --SMS \
   --Eddington-mode episodic --Eddington 2 --accretion-time 0.01 \
   --main_jobs 2 --satellite_jobs 1 --out_z 10,9,8,7,6,5,4,3,0 --final_z 1.99
 python plot/plot_Kong+2027b.py --out_dir _run63 --tree-dir _sample63 --weights _sample63/weights.csv --plot-dir _plots_new

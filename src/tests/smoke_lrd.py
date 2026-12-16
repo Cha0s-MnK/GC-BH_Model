@@ -1,5 +1,6 @@
 """Exercise the eight smallest catalogue entries in an isolated output directory."""
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,8 +38,6 @@ with TemporaryDirectory() as tmp:
     env = dict(
         os.environ,
         GCBH_NODES="1",
-        GCBH_COMPACT="1",
-        GCBH_SEED="1212",
         GCBH_REPLAY_Z="4",
         GCBH_GAS_VETO="0",
         OPENBLAS_NUM_THREADS="1",
@@ -58,6 +57,12 @@ with TemporaryDirectory() as tmp:
         cwd=tmp,
         check=True,
     )
+    metadata = json.loads((out / "run_metadata.json").read_text())
+    assert metadata["FormationSeed"] == 1212
+    assert isinstance(metadata["FastWinds"], bool)
+    for name in ("sms_states.csv", "sms_events.csv", "sms_samples.csv",
+                 "sms_branch_histories.json", "intrinsic_luminosities.csv", "intrinsic_continua.npz"):
+        assert (out / name).is_file()
     s = pd.read_csv(out / "haloSummary.csv")
     assert (
         len(s) == 8

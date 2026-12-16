@@ -21,7 +21,7 @@ Date:   2026-12-11
 from __future__ import annotations
 
 import argparse
-import os, gzip
+import os
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 import csv
 from dataclasses import dataclass
@@ -79,6 +79,7 @@ if str(SRC_DIR) not in sys.path:
 
 from evo import (  # noqa: E402
     DEPOS_HEADER,
+    WindKernel,
     FINAL_GC_HEADER as EVOLUTION_FINAL_GC_HEADER,
     STAT_ALIVE,
     STAT_DISRUPT,
@@ -1747,6 +1748,7 @@ def _run_main_spatial_for_ns(
     data_dir: Path,
     tree_dir: Path,
     ns_value: float,
+    seed: int,
     p2: float,
     p3: float,
     lg_cut_off_mass: float,
@@ -1773,6 +1775,7 @@ def _run_main_spatial_for_ns(
         str(tree_dir),
         "--output-dir",
         str(stage_dir),
+        "--seed", str(seed),
         "--p2",
         f"{float(p2):g}",
         "--p3",
@@ -2962,6 +2965,7 @@ def _run_single_ns_pipeline(
     stage_root: Path,
     tmp_gcini_root: Path,
     z_snap: np.ndarray,
+    seed: int,
     p2: float,
     p3: float,
     lg_cut_off_mass: float,
@@ -3005,6 +3009,7 @@ def _run_single_ns_pipeline(
         data_dir=data_dir,
         tree_dir=tree_dir,
         ns_value=ns,
+        seed=seed,
         p2=p2,
         p3=p3,
         lg_cut_off_mass=lg_cut_off_mass,
@@ -3225,19 +3230,7 @@ def _run_single_ns_pipeline(
     if SMSOptions is not None:
         from sms import WriteSMSDiagnostics
         shutil.copyfile(stage_dir / "sms_birth.csv", output_dir / "sms_birth.csv")
-        if os.getenv("GCBH_COMPACT") == "1":
-            for h0 in unique_halos:
-                d = json.loads((tmp_gcini_dir / f"sms_halo{int(h0)}.json").read_text())
-                d.pop("Records")
-                d["Samples"] = [[r[k] for k in ("BranchId","GlobalIndex","TimeGyr","RadiusKpc")]
-                                for r in d["Samples"] if r["LiveMassMsun"] > 0]
-                for branch in d["Branches"]:
-                    branch.pop("OrdinaryNSCSamples")
-                with gzip.open(output_dir / f"sms_halo{int(h0)}.gz","wt",compresslevel=2) as handle:
-                    json.dump(d,handle)
-                del d
-        else:
-            WriteSMSDiagnostics(OutputDir=output_dir, ScratchDir=tmp_gcini_dir,
+        WriteSMSDiagnostics(OutputDir=output_dir, ScratchDir=tmp_gcini_dir,
                             HaloIds=unique_halos, Options=SMSOptions,
                             OutRedshifts=[float(FinalZ)] + list(out_redshifts))
         MPBByHalo = {int(Halo): json.loads(
@@ -3311,6 +3304,7 @@ def main() -> None:
     )
 
     # Formation-model parameters passed directly to main_spatial.py.
+    AddSeedArgument(parser)
     parser.add_argument("--p2", type=float, default=6.75, help="GC formation-efficiency normalization in M_GC = 3e-5 * p2 * M_gas / f_b")
     parser.add_argument("--p3", type=float, default=0.5, help="threshold in ((Delta M_h / M_h) / Delta t) above which a GC formation event is triggered")
     parser.add_argument("--lg_cut-off_mass", dest="lg_cut_off_mass", type=float, default=7.0, help="log10 Schechter cutoff mass Mc in Msun for the GC initial mass function")
@@ -3472,6 +3466,7 @@ def main() -> None:
         print(f"TEMP_STAGE {stage_root}")
         print(f"TEMP_GCINI {tmp_gcini_root}")
 
+        FastWinds = WindKernel() is not None
         t0 = time.time()
         _, template_halo_ids, summary, halo_summary, halo_summary_by_z = _run_single_ns_pipeline(
             ns=ns_value,
@@ -3481,6 +3476,7 @@ def main() -> None:
             stage_root=stage_root,
             tmp_gcini_root=tmp_gcini_root,
             z_snap=z_snap,
+            seed=args.seed,
             p2=args.p2,
             p3=args.p3,
             lg_cut_off_mass=args.lg_cut_off_mass,
@@ -3680,15 +3676,14 @@ def main() -> None:
                                "LRDAbundanceModeled": False,
                                "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",
                                "StatusMinus2Definition": "Nuclear arrival of a bare protected carrier; inspect SMS state.",
-                               "CompactBranchFiles": os.getenv("GCBH_COMPACT") == "1",
                                "InitialSeedDefinition": "sms_birth.csv gives planned clocks. Early sink events override them in the branch records.",
                                "MGCFinalDefinition": "Ordinary bound stars only; live SMS and actual BH masses are separate.",
                                "NSCDefinition": "Ordinary stars within 6 pc. Live products collapse on entry to the 1 pc sink.",
                                "NuclearMerger": "Collapse at min(natural lifetime, arrival). A carrier merges at the 1 pc sink with its actual BH mass.",
                                "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
         metadata["ExportNodes"] = os.getenv("GCBH_NODES") == "1"
-        metadata["FastWinds"] = os.getenv("GCBH_FAST_WINDS") == "1"
-        metadata["FormationSeed"] = os.getenv("GCBH_SEED")
+        metadata["FastWinds"] = FastWinds
+        metadata["FormationSeed"] = args.seed
         metadata["ReplayRedshift"] = os.getenv("GCBH_REPLAY_Z")
         metadata["GasBudgetVeto"] = os.getenv("GCBH_GAS_VETO") == "1"
         with (output_dir / RUN_METADATA_NAME).open("w", encoding="utf-8") as f:

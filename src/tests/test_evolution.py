@@ -1,6 +1,6 @@
 """Standalone checks for singleton CDF, unchanged multi-GC placement, and wind loss."""
 
-import ast, sys, ctypes, math, os
+import ast, sys, math, os
 from unittest.mock import patch
 from pathlib import Path
 import numpy as np
@@ -8,7 +8,7 @@ from scipy import special, stats
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "src"))
-from evo import f_SE
+from evo import f_SE, WindKernel
 from config import Rv
 
 # main.py is an executable script with an import-time argument parser.
@@ -50,15 +50,8 @@ np.testing.assert_allclose(
     sample(2), [Mr_frac_sersic_inverse(q, ns) for q in (0.25, 0.75)]
 )
 print("singleton KS D", D, "median R/Re", np.median(r))
-if (root / "src/winds.so").exists():
-    fast = ctypes.CDLL(str(root / "src/winds.so")).age
-    fast.argtypes = [
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_double,
-        np.ctypeslib.ndpointer(dtype=np.int64),
-    ] + [np.ctypeslib.ndpointer(dtype=np.float64)] * 7
-    fast.restype = None
+fast = WindKernel()
+if fast is not None:
     rng = np.random.default_rng(15)
     n = 200
     birth = rng.random(n) * 0.4
@@ -151,7 +144,7 @@ with TemporaryDirectory() as folder:
         )
         with patch.dict(os.environ, GCBH_FAST_WINDS="0"):
             result, deposits, hist, _ = evolve_single_halo(**inputs)
-        if (root / "src/winds.so").exists():
+        if fast is not None:
             with patch.dict(os.environ, GCBH_FAST_WINDS="1"):
                 accelerated, bins, history, _ = evolve_single_halo(**inputs)
             np.testing.assert_array_equal(accelerated, result)

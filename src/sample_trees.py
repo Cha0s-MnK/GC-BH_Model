@@ -7,7 +7,11 @@ parser = argparse.ArgumentParser(
     description="Rebuild the stage-2 probability sample in a new directory"
 )
 parser.add_argument("--output", required=True, type=Path)
-p = parser.parse_args().output
+parser.add_argument("--seed", type=int, default=1212, help="Nonnegative tree sampling seed (default: 1212).")
+args = parser.parse_args()
+if args.seed < 0:
+    parser.error("--seed must be nonnegative")
+p = args.output
 p.mkdir(parents=True, exist_ok=False)
 root = Path(__file__).resolve().parents[1] / "data"
 d = root / "fixed_trees"
@@ -15,7 +19,7 @@ d = root / "fixed_trees"
 a = pd.read_csv(d / "id_lookup_large_dark.csv")
 m = pd.read_csv(root / "target_manifest_dark.csv")
 m["bin"] = pd.cut(m.log_mass_msun, [11, 11.5, 12, 12.5, 13, 15], labels=False)
-r = np.random.default_rng(1212)
+r = np.random.default_rng(args.seed)
 out = []
 for i, g in m.groupby("bin"):
     t = g.sample(n=[24, 18, 12, 6, 3][i], random_state=r)

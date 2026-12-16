@@ -4,6 +4,8 @@
 
 [历史测光流程](AI/UPDATE-LRD.md) · [运行依赖](src/requirements-lrd.txt) · [测试](src/tests/)
 
+Both `src/run.py` and `src/main.py` accept `--seed` (default 1212). The separate `src/sample_trees.py` uses its own `--seed` for tree selection. With `--SMS`, the runner always writes full diagnostics. The C wind kernel builds automatically with `cc` and is cached outside the repository. Build or loading failures warn and fall back to Python. Set `GCBH_FAST_WINDS=0` to force Python. Check `FormationSeed` and `FastWinds` in `run_metadata.json`.
+
 This repository is the current working branch derived from `/home/subonan/Gao+2024`. It extends the Gao+2024 globular cluster (GC) model toward a "GC to IMBH to high-$z$ SMBHs" workflow and now provides the active Python implementation for GC formation, GC evolution, IMBH seeding, one-`N_S` execution, and figure reproduction.
 
 ## New Features

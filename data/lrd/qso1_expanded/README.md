@@ -23,8 +23,8 @@ Halo 17 has 1.91e9 solar masses of background stars and Re=658 pc. Only 3.21% of
 Place fixed_trees, targets_z0_dark.json, target_manifest_dark.csv and snaps2redshifts_tng50_1_dark.txt from GC-BH-complete.zip under data. Run from the project root with a fresh output directory. Allow disk space for temporary branch files.
 
 ```bash
-GCBH_SEED=1212 GCBH_REPLAY_Z=4 GCBH_NODES=1 GCBH_COMPACT=1 GCBH_GAS_VETO=0 \
-python src/run.py --tree-dir data/fixed_trees --output _full65 --ex-situ tide \
+GCBH_REPLAY_Z=4 GCBH_NODES=1 GCBH_GAS_VETO=0 \
+python src/run.py --seed 1212 --tree-dir data/fixed_trees --output _full65 --ex-situ tide \
   --N_S 2 --p2 7 --SMS --Eddington-mode episodic --Eddington 2 --accretion-time 0.01 \
   --out_z 10,9,8,7 --final_z 6.5 --main_jobs 7 --satellite_jobs 1
 python plot/plot_Kong+2027b.py --rotation-only --out_dir _full65 --plot-dir _profiles65

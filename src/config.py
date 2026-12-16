@@ -797,6 +797,16 @@ def AddSMSArguments(*, Parser):
                         default=5000.0, help="Positive reprocessed nuclear-BH temperature in kelvin.")
     Parser.add_argument("--LRD-config", default=None, help="Optional versioned observation profile; selection is deferred in phase one.")
 
+def AddSeedArgument(Parser):
+    def NonnegativeSeed(value):
+        seed = int(value)
+        if seed < 0:
+            raise ValueError("seed must be nonnegative")
+        return seed
+
+    Parser.add_argument("--seed", type=NonnegativeSeed, default=1212,
+                        help="Nonnegative formation seed for per-halo random streams (default: 1212).")
+
 def ValidateSMSOptions(*, SMS, SMSLifetimeMyr, SMSTemperatureK, BHTemperatureK):
     """Avoid SMS-only validation and dependencies when the feature is disabled."""
     if SMS not in (0, 1):

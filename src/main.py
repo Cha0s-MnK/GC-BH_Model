@@ -61,6 +61,7 @@ def _build_arg_parser():
         help="Directory where all_<Ns>.txt is written.",
     )
     parser.add_argument("--final_z", type=float, default=0.0, help="finite, non-negative final redshift; form GCs only at z >= final_z")
+    AddSeedArgument(parser)
     parser.add_argument("--p2", type=float, default=6.75, help="GC formation-efficiency normalization")
     parser.add_argument("--p3", type=float, default=0.5, help="halo growth-rate threshold for triggering GC formation")
     parser.add_argument("--lg_cut-off_mass", dest="lg_cut_off_mass", type=float, default=7.0, help="log10 Schechter cutoff mass Mc in Msun")
@@ -808,11 +809,9 @@ for tree_entry in formation_tree_entries:
     num_run += 1
 
     # Go through each halo along the tree and look for events satisfying Rm > p3.
-    if "GCBH_SEED" in os.environ:
-        np.random.seed(np.random.SeedSequence([int(os.environ["GCBH_SEED"]),hid_num]).generate_state(4))
-    # Independent stream preserves all subsequent formation draws.
-    RadiusRNG = np.random.default_rng([int(os.environ["GCBH_SEED"]), hid_num, 1]
-                                      if "GCBH_SEED" in os.environ else None)
+    np.random.seed(np.random.SeedSequence([args.seed, hid_num]).generate_state(4))
+    # keep singleton radii independent of later formation draws
+    RadiusRNG = np.random.default_rng([args.seed, hid_num, 1])
     IndexById = {}
     for Pos, Id in enumerate(subid):
         IndexById.setdefault(int(Id),Pos)

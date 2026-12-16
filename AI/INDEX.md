@@ -9,7 +9,7 @@
 | 安装、命令行和输出 | [README](../README.md) · [依赖](../src/requirements-lrd.txt) |
 | 目录和并合树准备、质量函数 | [dl](../dl/) · [HMF](../HMF/) |
 | 形成、演化、分支合并、前身星 | [main.py](../src/main.py) · [evo.py](../src/evo.py) · [run.py](../src/run.py) · [sms.py](../src/sms.py) |
-| 恒星风加速与复现 | [运行选项](STATE.md#加速与复现) · [C 实现](../src/winds.c) · [验证](../src/tests/test_evolution.py) |
+| 随机种子、完整 SMS 输出与默认 C 加速 | [运行选项](STATE.md#加速与复现) · [C 实现](../src/winds.c) · [验证](../src/tests/test_evolution.py) |
 | LRD 观测与历史测光 | [数据](../data/lrd/README.md) · [历史流程](UPDATE-LRD.md) · [绘图](../plot/plot_LRD.py) |
 | QSO1 候选和旋转曲线 | [筛选](../plot/scan_qso1.py) · [比较](../plot/rotation_qso1.py) |
 | 验证与历史命令 | [测试](../src/tests/) · [旧命令](history.md) |
