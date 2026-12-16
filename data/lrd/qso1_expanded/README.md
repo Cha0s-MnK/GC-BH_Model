@@ -28,7 +28,7 @@ python src/run.py --seed 1212 --tree-dir data/fixed_trees --output _full65 --ex-
   --N_S 2 --p2 7 --SMS --Eddington-mode episodic --Eddington 2 --accretion-time 0.01 \
   --out_z 10,9,8,7 --final_z 6.5 --main_jobs 7 --satellite_jobs 1
 python plot/plot_Kong+2027b.py --rotation-only --out_dir _full65 --plot-dir _profiles65
-python plot/scan_qso1.py _profiles65 _scan65
+python plot/plot_Kong+2027b.py --suite profiles --input-dir _profiles65 --plot-dir _scan65
 ```
 
 endpoint_check.csv compares z=7 outputs using the same flags with --final_z 6.99 on IDs 12,17,20,21,32,145 and --final_z 4 on 17,20. Supply a subset tree directory with matching lookup rows. The nearest common epoch rule chooses 7 over 6.99. The 6.5 and 6.99 runs give identical birth catalogues on these six trees after removing the global row index. Some evolved quantities differ, but all three winners persist within the check. The two endpoints straddle no TNG snapshot. Extending to 4 changes which branch nodes consume random draws, so compare subsets at fixed endpoint.

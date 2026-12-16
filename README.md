@@ -69,7 +69,7 @@ This script writes the four existing QSO1 rotation, UV-aperture, halo-distributi
 
 The two scripts expose independent CLIs. Suite a accepts `--out_dir`, `--plot-dir`, and `--mass-bin-width-dex`; suite b accepts `--out_dir` and `--plot-dir`. A custom `--plot-dir` is allowed for either script. The runner flag is `--plot_Kong+2027b`, with `--plot_KongLi2026b` retained as an alias.
 
-The plotting helpers are split by responsibility: `plot/load_output.py` handles model-output paths, readers, validation, and derived model tables; `plot/load_obs.py` handles observational cache readers and explicit missing-cache errors; `plot/plot_common.py` contains small plotting-only utilities. Plotting does not download or rebuild observational caches automatically.
+Each paper script includes its own input preparation. Install `scikit-learn` for the Choksi metallicity split. Run `python plot/plot_Kong+2027b.py` without arguments for the three tidal-release paper figures, seven-page LRD comparison and field-star figure. Use `--suite paper` for the paper figures alone. See the [figure and archive guide](data/lrd/README.md) for the historical EMS, paired, profile and shell analyses. Supplying `--out_dir` retains the simulation workflow and keeps archive results separate.
 
 ### Formation sampling and future-output conventions
 
@@ -91,9 +91,6 @@ Future fixed-tree, formation, lookup, summary, and plot-output identifiers are p
 - `plot/plot_Gao+2024.py`: modern flat-output reproduction of the maintained Gao+2024 figure subset.
 - `plot/plot_Kong&Li2026a.py`: BH seed-history, MBH--stellar-mass, BHMF, BH-stellar growth, and cluster migration figures.
 - `plot/plot_Kong+2027b.py`: QSO1 rotation, UV-aperture, halo-distribution, assembly, accreting-BH density, and AGN bolometric LF figures.
-- `plot/load_output.py`: shared model-output path discovery, table readers, validation, and derived plotting tables.
-- `plot/load_obs.py`: shared observational cache readers with no automatic downloads or cache rebuilding.
-- `plot/plot_common.py`: shared plotting-only style, output-directory, figure-IO, binning, and axis helpers.
 - `papers/`: method papers and reference PDFs used for the project.
 - `plots/`: project figures and plotting artifacts kept in the repository.
 - `tex/`: manuscript and note material.

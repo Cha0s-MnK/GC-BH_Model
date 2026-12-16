@@ -1,6 +1,6 @@
 # Tidal-release QSO1 and LRD results
 
-Run `python plot/plot_QSO1_paper.py --output figures` from the repository root.
+Run `python plot/plot_Kong+2027b.py --suite paper --plot-dir figures` from the repository root.
 These summaries replace the earlier constant-release comparison for the paper.
 The script reads the signed points from data/Juodzbalis+2026Fig2. Use the
 published Nature PDF (doi 10.1038/s41586-026-10579-4) with the extraction

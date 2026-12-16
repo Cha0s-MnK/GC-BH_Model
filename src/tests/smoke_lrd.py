@@ -11,7 +11,10 @@ import pandas as pd
 
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "plot"))
-from sampling import PopulationWeights
+from importlib import import_module
+
+paper = import_module("plot_Kong+2027b")
+PopulationWeights = paper.PopulationWeights
 
 catalog = pd.read_csv(root / "data/target_manifest_dark.csv")
 weights = root / "data/lrd/reference/weights.csv"

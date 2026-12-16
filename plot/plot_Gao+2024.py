@@ -36,26 +36,572 @@ from evo import (  # noqa: E402
     STAT_SUNK_GC,
     STAT_WANDER,
 )
-from load_output import (  # noqa: E402
-    DepositProfile,
-    OutputPaths,
-    load_allcat,
-    load_deposit_profile,
-    load_final_gcs,
-    load_halo_summary,
-    load_halo_summary_by_z,
-    load_mpb,
-    load_run_metadata,
-    output_paths,
+from matplotlib import font_manager
+
+# Paper-specific catalogue preparation and plotting helpers.
+import json
+
+ALLCAT_COLUMN_MAP = {
+    "hid_z0": "halo_id_z0",
+    "logMh_z0": "log10_halo_mass_z0",
+    "logMstar_z0": "log10_stellar_mass_z0",
+    "logMh_form": "log10_halo_mass_form",
+    "logMstar_form": "log10_stellar_mass_form",
+    "logM_form": "log10_gc_mass_init",
+    "zform": "redshift_form",
+    "feh": "metallicity_feh",
+    "isMPB": "is_mpb",
+    "subfind_form": "subhalo_id_form",
+    "snap_form": "snapshot_form",
+    "r_galaxy_kpc": "galaxy_radius_form_kpc",
+    "gc_radius_pc": "gc_radius_form_pc",
+    "sigma_h_msun_pc2": "gc_surface_density_msun_pc2",
+    "M_IMBH_init": "imbh_mass_init_msun",
+    "imbh_mass_msun": "imbh_mass_init_msun",
+}
+
+FINAL_GC_COLUMN_MAP = {
+    "halo_id_z0": "halo_id_z0",
+    "gc_index_halo": "gc_index_halo",
+    "status": "status",
+    "M_GC_final": "gc_mass_final_msun",
+    "log10_m_final_msun": "log10_gc_mass_final",
+    "m_init_msun": "gc_mass_init_msun",
+    "lookback_time_final_gyr": "lookback_time_final_gyr",
+    "lookback_time_init_gyr": "lookback_time_init_gyr",
+    "r_final_kpc": "radius_final_kpc",
+    "r_init_kpc": "radius_init_kpc",
+    "gc_radius_pc": "gc_radius_form_pc",
+    "sigma_h_msun_pc2": "gc_surface_density_msun_pc2",
+    "feh": "metallicity_feh",
+    "M_IMBH_init": "imbh_mass_init_msun",
+    "M_IMBH_final": "imbh_mass_final_msun",
+}
+
+HALO_SUMMARY_COLUMN_MAP = {
+    "hid_z0": "halo_id_z0",
+    "logMh_z0": "log10_halo_mass_z0",
+    "n_gc_total": "n_gc_total",
+    "n_alive": "n_alive",
+    "n_disrupt": "n_disrupt",
+    "n_wander": "n_wander",
+    "n_sunk_gc": "n_sunk_gc",
+    "n_sunk_bh": "n_sunk_bh",
+    "n_sunk": "n_sunk",
+    "m_gc_init_total_msun": "gc_mass_init_total_msun",
+    "M_GC_init_tot": "gc_mass_init_total_msun",
+    "m_gc_final_total_msun": "gc_mass_final_total_msun",
+    "M_GC_final_tot": "gc_mass_final_total_msun",
+    "M_IMBH_init_tot": "imbh_mass_init_total_msun",
+    "M_IMBH_final_tot": "imbh_mass_final_total_msun",
+    "M_NSC": "nsc_mass_msun",
+    "M_SMBH_init": "central_bh_mass_init_msun",
+    "M_SMBH_final": "central_bh_mass_final_msun",
+}
+
+HALO_SUMMARY_BY_Z_COLUMN_MAP = {
+    "hid_z0": "halo_id_z0",
+    "z_out": "redshift",
+    "lookback_to_z0_gyr": "lookback_to_z0_gyr",
+    "halo_mass_available": "halo_mass_available",
+    "logMh_z_msun": "log10_halo_mass_at_redshift",
+    "M_NSC": "nsc_mass_msun",
+    "M_SMBH_init": "central_bh_mass_init_msun",
+    "M_SMBH_final": "central_bh_mass_final_msun",
+    "z_depos_sampled": "deposit_sample_redshift",
+    "lookback_depos_sampled_gyr": "deposit_sample_lookback_gyr",
+    "depos_time_match_delta_gyr": "deposit_sample_time_delta_gyr",
+}
+
+@dataclass(frozen=True)
+class OutputPaths:
+    out_dir: Path
+    root_allcat: Path
+    mpb: Path
+    run_metadata: Path
+    final_gcs: Path
+    deposit: Path
+    halo_summary: Path
+    halo_summary_by_z: Path
+
+@dataclass
+class DepositProfile:
+    halo_ids: np.ndarray
+    r_inner_kpc: List[np.ndarray]
+    r_outer_kpc: List[np.ndarray]
+    shell_mass_msun: List[np.ndarray]
+    cumulative_mass_msun: List[np.ndarray] | None = None
+
+def root_allcat_path(out_dir: Path) -> Path:
+    candidates = sorted(Path(out_dir).resolve().glob("allcat_s-*.txt"))
+    if len(candidates) == 0:
+        raise FileNotFoundError(f"Missing root allcat file in {out_dir}. Expected exactly one file matching allcat_s-*.txt.")
+    if len(candidates) > 1:
+        names = ", ".join(path.name for path in candidates)
+        raise RuntimeError(f"Found multiple root allcat files in {out_dir}; expected exactly one: {names}")
+    return candidates[0].resolve()
+
+def mpb_path(out_dir: Path) -> Path:
+    path = Path(out_dir).resolve() / "mpb_from_fixed_trees.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing MPB catalog in {out_dir}: {path}")
+    return path
+
+def run_metadata_path(out_dir: Path) -> Path:
+    return Path(out_dir).resolve() / RUN_METADATA_NAME
+
+def final_gcs_path(out_dir: Path) -> Path:
+    path = Path(out_dir).resolve() / "finalGCs.dat"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing final-GC catalogue: {path}")
+    return path
+
+def deposit_path(out_dir: Path) -> Path:
+    path = Path(out_dir).resolve() / "depos.dat"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing deposited-mass profile: {path}")
+    return path
+
+def halo_summary_path(out_dir: Path) -> Path:
+    path = Path(out_dir).resolve() / "haloSummary.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing haloSummary file: {path}")
+    return path
+
+def halo_summary_by_z_path(out_dir: Path) -> Path:
+    path = Path(out_dir).resolve() / "haloSummaryByZ.csv"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing redshift-resolved halo summary: {path}")
+    return path
+
+def output_paths(out_dir: Path) -> OutputPaths:
+    out_dir = Path(out_dir).resolve()
+    root = root_allcat_path(out_dir)
+    mpb = mpb_path(out_dir)
+    return OutputPaths(
+        out_dir=out_dir,
+        root_allcat=root,
+        mpb=mpb,
+        run_metadata=run_metadata_path(out_dir),
+        final_gcs=final_gcs_path(out_dir),
+        deposit=deposit_path(out_dir),
+        halo_summary=halo_summary_path(out_dir),
+        halo_summary_by_z=halo_summary_by_z_path(out_dir),
+    )
+
+def read_comment_columns(path: Path) -> List[str]:
+    """Return the data-column header from a comment-prefixed table."""
+
+    header_markers = {
+        "hid_z0",
+        "halo_id_z0",
+        "gc_index_halo",
+        "lookback_time_gyr",
+        "logMh_z0",
+        "logMh_z_msun",
+    }
+    first_comment: List[str] | None = None
+    with Path(path).open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("#"):
+                text = line[1:].strip()
+                if not text:
+                    continue
+                tokens = text.split()
+                if first_comment is None:
+                    first_comment = tokens
+                if header_markers.intersection(tokens):
+                    return tokens
+    if first_comment is not None:
+        return first_comment
+    raise ValueError(f"Cannot find header columns in {path}")
+
+def read_headered_whitespace_table(path: Path) -> pd.DataFrame:
+    """Read a whitespace table while retaining every token as text."""
+
+    columns = read_comment_columns(path)
+    raw = pd.read_csv(path, sep=r"\s+", comment="#", header=None, dtype=str, engine="python")
+    raw = raw.iloc[:, : len(columns)].copy()
+    raw.columns = columns[: raw.shape[1]]
+    return raw
+
+def _integer_series(table: pd.DataFrame, column: str, *, non_negative: bool = False) -> pd.Series:
+    """Parse one DataFrame column as exact int64 values and preserve its index."""
+
+    values = _integer_values(table[column].to_numpy(dtype=object), column, non_negative=non_negative)
+    return pd.Series(values, index=table.index, name=column)
+
+def _coerce_physical_columns(table: pd.DataFrame, integer_columns: set[str]) -> pd.DataFrame:
+    """Convert non-identifier table columns to numeric physical values."""
+
+    out = table.copy()
+    for column in out.columns:
+        if column not in integer_columns:
+            out[column] = pd.to_numeric(out[column], errors="coerce")
+    return out
+
+def load_run_metadata(out_dir: Path) -> Dict[str, object]:
+    path = run_metadata_path(out_dir)
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+def _rename_existing_columns(table: pd.DataFrame, mapping: dict[str, str]) -> pd.DataFrame:
+    rename = {old: new for old, new in mapping.items() if old in table.columns and new not in table.columns}
+    return table.rename(columns=rename)
+
+def _add_aliases(table: pd.DataFrame, aliases: dict[str, str]) -> pd.DataFrame:
+    out = table.copy()
+    for alias, source in aliases.items():
+        if source in out.columns and alias not in out.columns:
+            out[alias] = out[source]
+    return out
+
+def load_allcat(path: Path) -> pd.DataFrame:
+    raw = read_headered_whitespace_table(path)
+    table = _rename_existing_columns(raw, ALLCAT_COLUMN_MAP)
+    integer_columns = {"halo_id_z0", "is_mpb", "subhalo_id_form", "snapshot_form"}
+    if "halo_id_z0" in table.columns:
+        table["halo_id_z0"] = _integer_series(table, "halo_id_z0", non_negative=True)
+    for column in ("is_mpb", "subhalo_id_form", "snapshot_form"):
+        if column in table.columns:
+            table[column] = _integer_series(table, column, non_negative=True)
+    table = _coerce_physical_columns(table, integer_columns)
+    required = ["halo_id_z0", "log10_halo_mass_z0", "log10_halo_mass_form", "log10_stellar_mass_form", "log10_gc_mass_init", "redshift_form", "metallicity_feh"]
+    missing = [name for name in required if name not in table.columns]
+    if missing:
+        raise ValueError(f"{path} is missing required allcat columns after normalisation: {missing}")
+    table = table.dropna(subset=required).copy()
+    if "is_mpb" in table.columns and not np.all(np.isin(table["is_mpb"].to_numpy(dtype=np.int64), np.asarray([0, 1], dtype=np.int64))):
+        raise ValueError(f"{path} contains is_mpb values other than 0 or 1.")
+    table["gc_mass_init_msun"] = np.power(10.0, table["log10_gc_mass_init"].to_numpy(dtype=float))
+    table["halo_mass_z0_msun"] = np.power(10.0, table["log10_halo_mass_z0"].to_numpy(dtype=float))
+    table["halo_mass_form_msun"] = np.power(10.0, table["log10_halo_mass_form"].to_numpy(dtype=float))
+    if "log10_stellar_mass_z0" in table.columns:
+        table["stellar_mass_z0_msun"] = np.power(10.0, table["log10_stellar_mass_z0"].to_numpy(dtype=float))
+    table["stellar_mass_form_msun"] = np.power(10.0, table["log10_stellar_mass_form"].to_numpy(dtype=float))
+    return _add_allcat_legacy_aliases(table).reset_index(drop=True)
+
+def _add_allcat_legacy_aliases(table: pd.DataFrame) -> pd.DataFrame:
+    return _add_aliases(
+        table,
+        {
+            "hid_z0": "halo_id_z0",
+            "logMh_z0": "log10_halo_mass_z0",
+            "logMstar_z0": "log10_stellar_mass_z0",
+            "logMh_form": "log10_halo_mass_form",
+            "logMstar_form": "log10_stellar_mass_form",
+            "logM_form": "log10_gc_mass_init",
+            "zform": "redshift_form",
+            "feh": "metallicity_feh",
+            "isMPB": "is_mpb",
+            "subfind_form": "subhalo_id_form",
+            "snap_form": "snapshot_form",
+            "r_galaxy_kpc": "galaxy_radius_form_kpc",
+            "gc_radius_pc": "gc_radius_form_pc",
+            "sigma_h_msun_pc2": "gc_surface_density_msun_pc2",
+            "M_IMBH_init": "imbh_mass_init_msun",
+            "M_form": "gc_mass_init_msun",
+            "M_halo_z0": "halo_mass_z0_msun",
+            "M_halo_form": "halo_mass_form_msun",
+            "M_star_z0": "stellar_mass_z0_msun",
+            "M_star_form": "stellar_mass_form_msun",
+        },
+    )
+
+def load_mpb(path: Path) -> pd.DataFrame:
+    mpb = pd.read_csv(path, dtype=str)
+    for col in ["subhalo_id_z0", "SnapNum"]:
+        if col not in mpb.columns:
+            raise ValueError(f"MPB table is missing required column '{col}': {path}")
+    mpb["subhalo_id_z0"] = _integer_series(mpb, "subhalo_id_z0", non_negative=True)
+    mpb["SnapNum"] = _integer_series(mpb, "SnapNum", non_negative=True)
+    mpb = _coerce_physical_columns(mpb, {"subhalo_id_z0", "SnapNum"})
+    if {"SubhaloSpin_x", "SubhaloSpin_y", "SubhaloSpin_z"}.issubset(mpb.columns):
+        mpb["spin_mag"] = np.sqrt(
+            np.square(pd.to_numeric(mpb["SubhaloSpin_x"], errors="coerce"))
+            + np.square(pd.to_numeric(mpb["SubhaloSpin_y"], errors="coerce"))
+            + np.square(pd.to_numeric(mpb["SubhaloSpin_z"], errors="coerce"))
+        )
+        mpb["spin_mag"] = np.where(np.isfinite(mpb["spin_mag"]), mpb["spin_mag"], 500.0)
+    else:
+        mpb["spin_mag"] = 500.0
+    for col in ["logMh_msun_h", "Redshift"]:
+        if col in mpb.columns:
+            mpb[col] = pd.to_numeric(mpb[col], errors="coerce")
+    return mpb
+
+def load_final_gcs(path: Path, expected_halo_ids: np.ndarray | None = None) -> pd.DataFrame:
+    table = _rename_existing_columns(read_headered_whitespace_table(path), FINAL_GC_COLUMN_MAP)
+    integer_columns = {"halo_id_z0", "gc_index_halo", "status"}
+    for column in integer_columns:
+        if column in table.columns:
+            table[column] = _integer_series(table, column, non_negative=column != "status")
+    table = _coerce_physical_columns(table, integer_columns)
+    required = ["halo_id_z0", "gc_index_halo", "status", "gc_mass_final_msun"]
+    missing = [name for name in required if name not in table.columns]
+    if missing:
+        raise ValueError(f"{path} is missing required final-GC columns after normalisation: {missing}")
+    if expected_halo_ids is not None:
+        expected_halo_ids = _integer_values(expected_halo_ids, "expected final-GC halo IDs", non_negative=True)
+        if len(table) != len(expected_halo_ids):
+            raise ValueError(f"{path} has {len(table)} rows, expected {len(expected_halo_ids)}")
+        halo_ids = table["halo_id_z0"].to_numpy(dtype=np.int64)
+        if not np.array_equal(halo_ids, expected_halo_ids):
+            raise ValueError(f"Row-order mismatch between {path} and the matching allcat_ns file")
+        expected_gc_index = np.empty(len(expected_halo_ids), dtype=np.int64)
+        for hid in np.unique(expected_halo_ids):
+            idx = np.where(expected_halo_ids == int(hid))[0]
+            expected_gc_index[idx] = np.arange(1, len(idx) + 1, dtype=np.int64)
+        if not np.array_equal(table["gc_index_halo"].to_numpy(dtype=np.int64), expected_gc_index):
+            raise ValueError(f"GC index ordering mismatch between {path} and the matching allcat_ns file")
+    status = table["status"].to_numpy(dtype=np.int64)
+    valid_status = np.asarray(
+        [STAT_ALIVE, STAT_DISRUPT, STAT_SUNK_GC, STAT_SUNK_BH, STAT_WANDER],
+        dtype=int,
+    )
+    if np.any(~np.isin(status, valid_status)):
+        raise ValueError(f"{path} contains invalid status codes: {sorted(set(status[~np.isin(status, valid_status)]))}")
+    table["status"] = status
+    if (table["gc_mass_final_msun"].dropna() < 0.0).any():
+        raise ValueError(f"{path} contains negative final GC masses")
+    table["gc_mass_final_msun"] = np.where(
+        np.isfinite(table["gc_mass_final_msun"]) & (table["gc_mass_final_msun"] > 0.0),
+        table["gc_mass_final_msun"],
+        0.0,
+    )
+    if "log10_gc_mass_final" not in table.columns:
+        m_final = table["gc_mass_final_msun"].to_numpy(dtype=float)
+        log_m_final = np.full(len(m_final), np.nan, dtype=float)
+        positive = m_final > 0.0
+        log_m_final[positive] = np.log10(m_final[positive])
+        table["log10_gc_mass_final"] = log_m_final
+    table["is_survivor"] = table["status"] == STAT_ALIVE
+    table["is_sunk"] = table["status"].isin([STAT_SUNK_GC, STAT_SUNK_BH])
+    table["is_wanderer"] = table["status"] == STAT_WANDER
+    return _add_final_gcs_legacy_aliases(table).reset_index(drop=True)
+
+def _add_final_gcs_legacy_aliases(table: pd.DataFrame) -> pd.DataFrame:
+    return _add_aliases(
+        table,
+        {
+            "M_GC_final": "gc_mass_final_msun",
+            "log10_M_GC_final": "log10_gc_mass_final",
+            "m_init_msun": "gc_mass_init_msun",
+            "r_final_kpc": "radius_final_kpc",
+            "r_init_kpc": "radius_init_kpc",
+            "gc_radius_pc": "gc_radius_form_pc",
+            "sigma_h_msun_pc2": "gc_surface_density_msun_pc2",
+            "feh": "metallicity_feh",
+            "M_IMBH_init": "imbh_mass_init_msun",
+            "M_IMBH_final": "imbh_mass_final_msun",
+        },
+    )
+
+def load_deposit_profile(path: Path) -> DepositProfile:
+    if not Path(path).exists():
+        raise FileNotFoundError(f"Missing deposit profile: {path}")
+    table = read_headered_whitespace_table(path)
+    required = ["halo_id_z0", "lookback_time_gyr", "r_inner_kpc", "r_outer_kpc", "m_star_with_evo_msun"]
+    missing = [name for name in required if name not in table.columns]
+    if missing:
+        raise ValueError(f"{path} is missing required deposit columns: {missing}")
+    table["halo_id_z0"] = _integer_series(table, "halo_id_z0", non_negative=True)
+    if "bin_index" in table.columns:
+        table["bin_index"] = _integer_series(table, "bin_index", non_negative=True)
+    table = _coerce_physical_columns(table, {"halo_id_z0", "bin_index"})
+    halo_ids: list[int] = []
+    r_inner: list[np.ndarray] = []
+    r_outer: list[np.ndarray] = []
+    shell_mass: list[np.ndarray] = []
+    cumulative: list[np.ndarray] = []
+    for hid, group in table.groupby("halo_id_z0", sort=True):
+        final_lookback = float(group["lookback_time_gyr"].min())
+        final_block = group[np.isclose(group["lookback_time_gyr"].to_numpy(dtype=float), final_lookback)]
+        ordered = final_block.sort_values("r_outer_kpc")
+        halo_ids.append(int(hid))
+        r_inner.append(ordered["r_inner_kpc"].to_numpy(dtype=float))
+        r_outer.append(ordered["r_outer_kpc"].to_numpy(dtype=float))
+        shell = ordered["m_star_with_evo_msun"].to_numpy(dtype=float)
+        shell_mass.append(shell)
+        cumulative.append(np.cumsum(shell))
+    return DepositProfile(np.asarray(halo_ids, dtype=np.int64), r_inner, r_outer, shell_mass, cumulative)
+
+def load_halo_summary(path: Path) -> pd.DataFrame:
+    table = _rename_existing_columns(pd.read_csv(path, dtype=str), HALO_SUMMARY_COLUMN_MAP)
+    if "halo_id_z0" not in table.columns:
+        raise ValueError(f"{path} is missing required halo identifier column")
+    table["halo_id_z0"] = _integer_series(table, "halo_id_z0", non_negative=True)
+    table = _coerce_physical_columns(table, {"halo_id_z0"})
+    if "nsc_mass_msun" in table.columns:
+        nsc = table["nsc_mass_msun"].to_numpy(dtype=float)
+        table["log10_nsc_mass"] = np.where(np.isfinite(nsc) & (nsc > 0.0), np.log10(nsc), np.nan)
+    if "central_bh_mass_final_msun" in table.columns:
+        bh = table["central_bh_mass_final_msun"].to_numpy(dtype=float)
+        table["log10_central_bh_mass"] = np.where(np.isfinite(bh) & (bh > 0.0), np.log10(bh), np.nan)
+    if {"central_bh_mass_final_msun", "nsc_mass_msun"}.issubset(table.columns):
+        bh = table["central_bh_mass_final_msun"].to_numpy(dtype=float)
+        nsc = table["nsc_mass_msun"].to_numpy(dtype=float)
+        table["log10_bh_to_nsc_mass_ratio"] = np.where(np.isfinite(bh) & np.isfinite(nsc) & (bh > 0.0) & (nsc > 0.0), np.log10(bh / nsc), np.nan)
+    return _add_halo_summary_legacy_aliases(table).sort_values("halo_id_z0").reset_index(drop=True)
+
+def _add_halo_summary_legacy_aliases(table: pd.DataFrame) -> pd.DataFrame:
+    return _add_aliases(
+        table,
+        {
+            "hid_z0": "halo_id_z0",
+            "logMh_z0": "log10_halo_mass_z0",
+            "m_gc_init_total_msun": "gc_mass_init_total_msun",
+            "m_gc_final_total_msun": "gc_mass_final_total_msun",
+            "M_IMBH_init_tot": "imbh_mass_init_total_msun",
+            "M_IMBH_final_tot": "imbh_mass_final_total_msun",
+            "M_NSC": "nsc_mass_msun",
+            "M_SMBH_init": "central_bh_mass_init_msun",
+            "M_SMBH_final": "central_bh_mass_final_msun",
+            "M_BH": "central_bh_mass_final_msun",
+        },
+    )
+
+def load_halo_summary_by_z(path: Path) -> pd.DataFrame:
+    table = _rename_existing_columns(pd.read_csv(path, dtype=str), HALO_SUMMARY_BY_Z_COLUMN_MAP)
+    required = ["halo_id_z0", "redshift", "halo_mass_available", "log10_halo_mass_at_redshift", "nsc_mass_msun", "central_bh_mass_final_msun"]
+    missing = [name for name in required if name not in table.columns]
+    if missing:
+        if "halo_mass_available" in missing or "log10_halo_mass_at_redshift" in missing:
+            raise ValueError(
+                f"{path} is missing required same-redshift halo-mass columns: {missing}. "
+                "Regenerate the run output with the updated src/run.py."
+            )
+        raise ValueError(f"{path} is missing required columns after normalisation: {missing}")
+    table["halo_id_z0"] = _integer_series(table, "halo_id_z0", non_negative=True)
+    table = _coerce_physical_columns(table, {"halo_id_z0"})
+    return _add_halo_summary_by_z_legacy_aliases(table)
+
+def _add_halo_summary_by_z_legacy_aliases(table: pd.DataFrame) -> pd.DataFrame:
+    return _add_aliases(
+        table,
+        {
+            "hid_z0": "halo_id_z0",
+            "z_out": "redshift",
+            "logMh_z_msun": "log10_halo_mass_at_redshift",
+            "M_NSC": "nsc_mass_msun",
+            "M_SMBH_init": "central_bh_mass_init_msun",
+            "M_SMBH_final": "central_bh_mass_final_msun",
+            "z_depos_sampled": "deposit_sample_redshift",
+            "lookback_depos_sampled_gyr": "deposit_sample_lookback_gyr",
+            "depos_time_match_delta_gyr": "deposit_sample_time_delta_gyr",
+        },
+    )
+
+import shutil
+
+TIMES_COMPATIBLE_FONT_PATHS = (
+    Path("/usr/share/fonts/urw-base35/NimbusRoman-Regular.otf"),
+    Path("/usr/share/fonts/urw-base35/NimbusRoman-Bold.otf"),
+    Path("/usr/share/fonts/urw-base35/NimbusRoman-Italic.otf"),
+    Path("/usr/share/fonts/urw-base35/NimbusRoman-BoldItalic.otf"),
 )
-from plot_common import (  # noqa: E402
-    apply_style,
-    finish_axis,
-    finish_log_axis,
-    plot_dir as default_plot_dir,
-    save_pdf,
-    use_agg_backend,
-)
+
+def use_agg_backend() -> None:
+    mpl.use("Agg")
+
+def times_serif_fonts() -> list[str]:
+    for font_path in TIMES_COMPATIBLE_FONT_PATHS:
+        if font_path.is_file():
+            font_manager.fontManager.addfont(str(font_path))
+    serif_fonts: list[str] = []
+    for family in ["Times New Roman", "Nimbus Roman", "Nimbus Roman No9 L", "Times"]:
+        try:
+            font_manager.findfont(family, fallback_to_default=False)
+        except ValueError:
+            continue
+        serif_fonts.append(family)
+    return serif_fonts or ["DejaVu Serif"]
+
+def apply_style(font: str = "serif", tex: bool = True, grid: bool = False) -> None:
+    use_tex = bool(tex) and shutil.which("latex") is not None
+    if use_tex:
+        # A latex executable can exist without a usable format or the required packages.
+        from matplotlib.texmanager import TexManager
+        try:
+            with mpl.rc_context({"text.latex.preamble": r"\usepackage{amsmath} \usepackage{bm}"}):
+                TexManager.make_dvi("test", 10)
+        except (RuntimeError, OSError):
+            use_tex = False
+
+    if font == "serif":
+        font_family: str | list[str] = "serif"
+        font_serif = times_serif_fonts()
+    else:
+        font_family = font
+        font_serif = plt.rcParams.get("font.serif", ["DejaVu Serif"])
+    plt.rcParams.update(
+        {
+            "font.family": font_family,
+            "font.serif": font_serif,
+            "font.size": 10,
+            "mathtext.default": "regular",
+            "xtick.direction": "in",
+            "ytick.direction": "in",
+            "xtick.top": True,
+            "ytick.right": True,
+            "axes.grid": bool(grid),
+            "text.usetex": use_tex,
+        }
+    )
+    if use_tex:
+        plt.rcParams["text.latex.preamble"] = r"\usepackage{amsmath} \usepackage{bm}"
+
+def default_plot_dir(out_dir: Path, suite_name: str) -> Path:
+    return Path(out_dir).resolve() / f"_plots_{suite_name}"
+
+def save_pdf(fig: plt.Figure, path: Path, dpi: int, close: bool = True) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=dpi, bbox_inches="tight")
+    if close:
+        plt.close(fig)
+    return path
+
+def finish_axis(
+    ax: plt.Axes,
+    xlabel: str | None = None,
+    ylabel: str | None = None,
+    xscale: str | None = None,
+    yscale: str | None = None,
+    xlim: tuple[float | None, float | None] | None = None,
+    ylim: tuple[float | None, float | None] | None = None,
+    grid: bool = True,
+    legend: bool = False,
+    legend_kwargs: dict | None = None,
+) -> None:
+    if xlabel is not None:
+        ax.set_xlabel(xlabel)
+    if ylabel is not None:
+        ax.set_ylabel(ylabel)
+    if xscale is not None:
+        ax.set_xscale(xscale)
+    if yscale is not None:
+        ax.set_yscale(yscale)
+    if xlim is not None:
+        ax.set_xlim(*xlim)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
+    if grid:
+        ax.grid(True, alpha=0.3, linestyle=":", which="both")
+    if legend:
+        kwargs = {"frameon": False, "loc": "best", "ncol": 1}
+        if legend_kwargs is not None:
+            kwargs.update(legend_kwargs)
+        ax.legend(**kwargs)
+    ax.tick_params(direction="in", right=True, top=True, which="both")
+
+def finish_log_axis(ax: plt.Axes, **kwargs) -> None:
+    kwargs.setdefault("xscale", "log")
+    kwargs.setdefault("yscale", "log")
+    finish_axis(ax, **kwargs)
+
 
 use_agg_backend()
 
@@ -571,12 +1117,18 @@ def lookback_time_gyr(z: np.ndarray) -> np.ndarray:
         return 13.8 * (1.0 - 1.0 / np.sqrt(1.0 + np.clip(z, 0.0, None)))
 
 
-def _integer_values(values: object, name: str) -> np.ndarray:
-    """Parse identifiers as exact signed int64 values without a float round trip."""
+def _integer_values(values: object, name: str, *, non_negative: bool = False) -> np.ndarray:
+    """Parse a sequence of exact signed int64 values without a float round trip."""
 
     raw = np.asarray(values, dtype=object).reshape(-1)
-    parsed = [parse_exact_int64(value, name=f"{name}[{index}]") for index, value in enumerate(raw)]
+    parsed: list[np.int64] = []
+    for index, value in enumerate(raw):
+        parsed_value = parse_exact_int64(value, name=f"{name}[{index}]")
+        if non_negative and parsed_value < 0:
+            raise ValueError(f"{name}[{index}] must be non-negative; got {parsed_value}.")
+        parsed.append(parsed_value)
     return np.asarray(parsed, dtype=np.int64)
+
 
 
 def _validate_identifier_set(actual: object, expected: set[int], name: str) -> None:
@@ -1372,7 +1924,7 @@ def build_reproduction(
         color="lightsteelblue",
         alpha=0.55,
         lw=0.0,
-        label=f"{model_label} 25\%-75\% quantile",
+        label=rf"{model_label} 25\%-75\% quantile",
     )
     if include_observables:
         f8 = obs_overlay["fig8_mass_obs"]

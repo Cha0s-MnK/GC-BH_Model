@@ -50,6 +50,13 @@ plt.rcParams.update({"font.family": "Times New Roman",
                      #"axes.grid": False,
                      "text.usetex": True,
                      "text.latex.preamble": r"\usepackage{amsmath} \usepackage{bm}"})
+# Some installations provide the latex executable without a usable format.
+from matplotlib.texmanager import TexManager
+try:
+    TexManager.make_dvi("test", 10)
+except (RuntimeError, OSError):
+    plt.rcParams.update({"text.usetex": False, "font.family": "DejaVu Serif"})
+
 import numpy as np
 import pandas as pd
 

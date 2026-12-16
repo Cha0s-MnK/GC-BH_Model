@@ -9,7 +9,12 @@ root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root / 'src'), str(root / 'plot')]
 from run import _cumulative_central_events, WriteCentralEvents
 from sms import WithNuclearSMS
-from rotation_qso1 import SignedCurve, RotationComparison
+from importlib import import_module
+
+paper = import_module("plot_Kong+2027b")
+SignedCurve = paper.SignedCurve
+RotationComparison = paper.RotationComparison
+Winners = paper.Winners
 
 def test_masses():
     raw = [dict(t_cosmic_gyr=t,redshift=z,event_type='local_sink',
@@ -45,7 +50,6 @@ def test_signed():
 
 
 def test_rotation_rankings():
-    from scan_qso1 import Winners
     table = pd.DataFrame({
         "halo_id_z0": [17, 20, 3, 5, 21, 100],
         "M_UV": [-15, -16, -16.98, np.nan, -13, -16],

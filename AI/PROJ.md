@@ -13,6 +13,10 @@
 - 只有各分支的核 BH 可以吸积。固定输入树和 --seed（默认 1212）以复现星团形成。保留完整 SMS 诊断。合并前各分支独立计数，先按当前宿主合光。报告体积、抽样权重、红移覆盖与选择条件。单独标明本征光度、合成测光和观测选源。
 - 保留原始观测、来源和历史结果。变更形成或演化后使用新的输出目录，禁止将旧表标为新模型结果。
 
+## 绘图组织（2026-12-16）
+
+plot/ 按论文保留一个入口。星表读取、分箱、权重、测光准备和画图放在所属论文脚本中。历史结果按输入分组，单图不另建脚本。
+
 ## 每次提交的交接要求
 
 1. 在 `main` 同步远端并检查工作区，保留用户未提交的修改。根目录只保留 [导航](INDEX.md) 中的六个目录和 README.md。
@@ -26,7 +30,7 @@
 
 ```bash
 python src/tests/test_evolution.py
-python -m pytest -q src/tests/test_sms_threshold.py src/tests/test_qso1.py
+python -m pytest -q src/tests/test_sms_threshold.py src/tests/test_qso1.py src/tests/test_kong_plots.py
 ```
 
 完整测试 `python src/tests/smoke_lrd.py` 需要另备匹配的 `data/target_manifest_dark.csv`、`data/fixed_trees/` 及其中的索引。
