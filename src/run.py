@@ -3581,7 +3581,6 @@ def main() -> None:
                 if args.EddingtonMode == "episodic" else "existing continuous central growth"
             ),
             "Eddington_accretion_scope": (
-                "central and off-nuclear BHs share host episodes" if os.getenv("GCBH_OFFNUCLEAR") == "1" else
                 "central BH state only; IMBHs inside GCs and non-central wandering IMBHs do not accrete"
             ),
             "Eddington_varepsilon": float(Eddington_varepsilon),
@@ -3645,7 +3644,6 @@ def main() -> None:
                 "deposited radial profile. Live products collapse on sink entry. Never add M_star_arrived_1pc."
             ),
             "M_IMBH_init_definition": "Initial IMBH seed mass assigned at GC formation.",
-            "OffNuclearAccretion": os.getenv("GCBH_OFFNUCLEAR") == "1",
             "M_IMBH_final_definition": "Final GC-line BH mass; for sunk rows this is the central drop-in mass.",
             "M_IMBH_init_tot_definition": "Sum of initial IMBH seed masses over all seeded GC rows.",
             "M_IMBH_final_tot_definition": "Total BH inventory at final_redshift: MPB central BH, central BHs in unmerged satellites, and seeded non-sunk GC-line BHs.",
@@ -3678,7 +3676,6 @@ def main() -> None:
         if SMSOptions is not None:
             metadata["SMS"] = {**SMSOptions, "SchemaVersion": 2, "Enabled": True,
                                "MinProductMassMsun": MIN_SEED_MSUN,
-                               "OffNuclearAccretion": os.getenv("GCBH_OFFNUCLEAR") == "1",
                                "StellarSEDModeled": False, "SelectionEvaluated": False,
                                "LRDAbundanceModeled": False,
                                "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",
@@ -3690,6 +3687,7 @@ def main() -> None:
                                "NuclearMerger": "Collapse at min(natural lifetime, arrival). A carrier merges at the 1 pc sink with its actual BH mass.",
                                "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
         metadata["ExportNodes"] = os.getenv("GCBH_NODES") == "1"
+        metadata["FastWinds"] = os.getenv("GCBH_FAST_WINDS") == "1"
         metadata["FormationSeed"] = os.getenv("GCBH_SEED")
         metadata["ReplayRedshift"] = os.getenv("GCBH_REPLAY_Z")
         metadata["GasBudgetVeto"] = os.getenv("GCBH_GAS_VETO") == "1"

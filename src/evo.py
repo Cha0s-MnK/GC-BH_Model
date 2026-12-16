@@ -1064,13 +1064,15 @@ def evolve_single_halo(
                              np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")] + [
                              np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")]*7
         FastWind.restype = None
+        # 13-column formation tables can carry object-typed masses.
+        WindBirthMass = np.ascontiguousarray(m_gc_init, dtype=np.float64)
 
     def age_inactive_deposits(t_target_gyr: float) -> None:
         if FastWind is not None:
             idx = np.flatnonzero((status != STAT_ALIVE) & (m_sumbin_total[:, 2] > 0.0))
             if idx.size:
                 FastWind(len(idx), tun.binnub, min(t_target_gyr, t_end), idx, t_depo_age,
-                         t_gc_init, m_gc_init, m_imbh_init, depo, m_sumbin_total, m_sumgc_total)
+                         t_gc_init, WindBirthMass, m_imbh_init, depo, m_sumbin_total, m_sumgc_total)
             return
         # Select in NumPy, then age the same eligible rows in ascending order.
         for j in np.flatnonzero((status != STAT_ALIVE) & (m_sumbin_total[:, 2] > 0.0)):
@@ -1414,30 +1416,6 @@ def evolve_single_halo(
         raise ValueError("GC structure timestep failed to converge: "
                          + gc_warning_context(Index, "radius_step"))
 
-    GrowOutside = os.getenv("GCBH_OFFNUCLEAR") == "1"
-    @lru_cache(maxsize=2048)
-    def Exposure(t):
-        return ActiveAccretionTime(StartGyr=0., EndGyr=t, AccretionEpisodes=AccretionEpisodes)
-
-    def GrowCarrier(i, end):
-        if not GrowOutside or m_imbh[i] <= 0:
-            return
-        start = float(t_gc[i])
-        # A tied sink can commit all collapses at a block edge before the
-        # final orbital step of another carrier at the same edge.
-        if SMSState is not None:
-            record = SMSState["Records"].get(int(global_gc_index[i]))
-            if record and record["BHFormationTimeGyr"] is not None:
-                start = max(start, record["BHFormationTimeGyr"])
-        if start >= end:
-            return
-        active = (Exposure(end) - Exposure(start) if EddingtonMode == "episodic" else end - start)
-        if active > 0:
-            new = grow_eddington_mass_msun(M_BH=m_imbh[i]*1e5, dt_Gyr=active,
-                                            f_Eddington=eddington_ratio)/1e5
-            m_gc[i] += new - m_imbh[i]
-            m_imbh[i] = new
-
     def prepare_gc_step(
         i: int,
         prefix_snapshot: np.ndarray,
@@ -1617,7 +1595,6 @@ def evolve_single_halo(
             if not reaches_sink:
                 r_gc[i] = max(0.0, r_gc[i] - dt_gc[i] * rdot_now)
                 bin_gc[i] = assign_bin_fast(r_gc[i], log_r_min, inv_log_span, tun.binnub)
-            GrowCarrier(i, t_step)
             t_gc[i] += dt_gc[i]
 
             b = int(bin_gc[i])
@@ -1719,7 +1696,6 @@ def evolve_single_halo(
             if not reaches_sink:
                 r_gc[i] = max(0.0, r_gc[i] - dt_gc[i] * rdot_now)
                 bin_gc[i] = assign_bin_fast(r_gc[i], log_r_min, inv_log_span, tun.binnub)
-            GrowCarrier(i, t_r)
             t_gc[i] = t_r
 
             b = int(bin_gc[i])

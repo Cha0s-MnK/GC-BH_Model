@@ -1,6 +1,7 @@
 """Standalone checks for singleton CDF, unchanged multi-GC placement, and wind loss."""
 
-import ast, sys, ctypes, math
+import ast, sys, ctypes, math, os
+from unittest.mock import patch
 from pathlib import Path
 import numpy as np
 from scipy import special, stats
@@ -134,3 +135,30 @@ with TemporaryDirectory() as folder:
     np.testing.assert_allclose(result[:, 8].astype(float), [100, 12000, 21000])
     assert hist[-1]["M_SMBH_entry"] == 33100
     print("three simultaneous EMS/SMS arrivals pass")
+
+    # compare a nuclear seed, a bound seed and a bare seed in the same halo
+    (d / "input").write_text(
+        "1 11 1 10 8 8 6 6 -2 0.001 1 1e5 1000\n"
+        "1 11 2 10 8 8 5 6 -2 1.0 1 1e5 1000\n"
+        "1 11 3 10 8 8 3 6 -2 2.0 1 1000 1000\n"
+    )
+    for mode in ("continuous", "episodic"):
+        inputs = dict(
+            ts_m=0.2, ts_r=0.2, gcini_path=d / "input", depos_path=d / "dep",
+            gcfin_path=d / "fin", haloevo_path=d / "tree", final_redshift=5.9,
+            eddington_ratio=1.0, EddingtonMode=mode, AccretionTime=20.0,
+            RHMode="evo", DisruptMode="Jacobi",
+        )
+        with patch.dict(os.environ, GCBH_FAST_WINDS="0"):
+            result, deposits, hist, _ = evolve_single_halo(**inputs)
+        if (root / "src/winds.so").exists():
+            with patch.dict(os.environ, GCBH_FAST_WINDS="1"):
+                accelerated, bins, history, _ = evolve_single_halo(**inputs)
+            np.testing.assert_array_equal(accelerated, result)
+            np.testing.assert_array_equal(bins, deposits)
+            assert history == hist
+        np.testing.assert_array_equal(result[:, 1], [-1, 1, 2])
+        assert hist[-1]["M_SMBH_entry"] == 1000
+        assert hist[-1]["M_SMBH_current"] > 1000
+        np.testing.assert_allclose(result[1:, 8].astype(float), [1000, 1000])
+        print(mode, "nuclear growth only confirmed")

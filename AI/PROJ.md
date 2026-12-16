@@ -10,7 +10,7 @@
 
 - 运行基线见 [STATE](STATE.md)。改变物理假设或参数时记录理由、适用范围与受影响的结果。避免引入额外自由参数。
 - 恒星、存活的碰撞产物和 BH 分账，坍缩只转换一次。区分预计坍缩时刻与实际入核事件，区分 1 pc 汇点和 6 pc 测量孔径。
-- 吸积对照使用相同初始样本。合并前各分支独立计数，先按当前宿主合光。报告体积、抽样权重、红移覆盖与选择条件。单独标明本征光度、合成测光和观测选源。
+- 只有各分支的核 BH 可以吸积。固定输入树和随机种子以复现星团形成。合并前各分支独立计数，先按当前宿主合光。报告体积、抽样权重、红移覆盖与选择条件。单独标明本征光度、合成测光和观测选源。
 - 保留原始观测、来源和历史结果。变更形成或演化后使用新的输出目录，禁止将旧表标为新模型结果。
 
 ## 每次提交的交接要求
@@ -26,8 +26,8 @@
 
 ```bash
 gcc -O3 -ffp-contract=off -shared -fPIC src/winds.c -lm -o src/winds.so
-python src/tests/test_paired.py
+python src/tests/test_evolution.py
 python -m pytest -q src/tests/test_sms_threshold.py src/tests/test_qso1.py
 ```
 
-完整测试 `python src/tests/smoke_lrd.py` 需要另备匹配的 `data/target_manifest_dark.csv`、`data/fixed_trees/` 及其中的索引。配对实验另用仓库上一级的输入，详见 [PAIRED](PAIRED.md)。
+完整测试 `python src/tests/smoke_lrd.py` 需要另备匹配的 `data/target_manifest_dark.csv`、`data/fixed_trees/` 及其中的索引。

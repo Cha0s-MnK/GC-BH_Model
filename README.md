@@ -2,7 +2,7 @@
 
 **中文更新与运行基线见 [AI/STATE.md](AI/STATE.md)**。开发前阅读 [导航](AI/INDEX.md) 和 [项目约定](AI/PROJ.md)。所有更新直接在 main 维护，同次提交同步更新上述三份文档，新增功能必须写入 STATE。
 
-[配对实验](AI/PAIRED.md) · [历史测光流程](AI/UPDATE-LRD.md) · [运行依赖](src/requirements-lrd.txt) · [测试](src/tests/)
+[历史测光流程](AI/UPDATE-LRD.md) · [运行依赖](src/requirements-lrd.txt) · [测试](src/tests/)
 
 This repository is the current working branch derived from `/home/subonan/Gao+2024`. It extends the Gao+2024 globular cluster (GC) model toward a "GC to IMBH to high-$z$ SMBHs" workflow and now provides the active Python implementation for GC formation, GC evolution, IMBH seeding, one-`N_S` execution, and figure reproduction.
 

@@ -490,7 +490,7 @@ def clusterFormation(Mg, halomass, redshift, metallicity, SM, is_mpb, hid, jj, b
     # sample spatial distribution of GCs within a Sersic disk
     if gc_list:
         gc_sersic_sampling(gc_list, mass_sum, halomass, redshift, re_kpc, re_source, ns)
-        # Paired diagnostic only. Consume all original draws before rejecting
+        # Optional gas budget check. Consume all original draws before rejecting
         # an infeasible event, preserving the RNG stream at subsequent nodes.
         if os.getenv("GCBH_GAS_VETO") == "1" and mass_sum > Mg:
             print("GAS_VETO", hid, redshift, mass_sum, Mg, flush=True)
