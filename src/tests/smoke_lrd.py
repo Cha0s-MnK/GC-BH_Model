@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import pandas as pd
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "plot"))
 from sampling import PopulationWeights
 

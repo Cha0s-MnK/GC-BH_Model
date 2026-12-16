@@ -1,9 +1,36 @@
-# LRD paired experiments, 2026-12-14
+# 当前模型与更新记录
 
-Use the following baseline for future LRD runs. Report changes to any other parameter explicitly. Use fixed 20 Myr accretion windows by default. Vary the window only in dedicated comparisons. For redshift coverage start with final_z 1.9 and raise it when the lowest observation permits, ending at or just below that redshift. Use the wrapper runpair.sh. Its default endpoint of 3.99 targets bolometric data down to z=4.
+## 2026-12-16 · main 合入 LRD 配对实验
 
+**需要重跑**。启用 `--SMS` 后，预测种子质量在 100 至不足 1000 M☉ 的对象现在也先发光，再形成 BH。旧结果无法通过重新绘图补回这段历史。若要比较新旧结果，请保留原输出，在新目录重新生成星团、演化和测光。仓库中的历史参考表没有重算。
+
+| 改动 | 使用方式与影响 |
+|---|---|
+| 前身星质量下限 | 原先 Rantala 拟合下限为 100 M☉，出生函数另设 1000 M☉。现在统一使用 ≥100 M☉，在应用 IMBH 系数后判断前身星资格。沿用输出分类，100 ≤ M < 10000 计入 EMS，M ≥ 10000 计入 SMS。两类都经历发光阶段。不开 `--SMS` 时维持原行为。 |
+| 坍缩与入核 | 质量按 1∶1 转换。默认寿命 3 Myr，若提前进入 1 pc，立即坍缩并合入核 BH。实际时刻以分支事件为准。6 pc 内的存活产物单独统计。默认前身星与 BH 连续谱温度分别为 6000 K 和 5000 K。 |
+| 核外吸积 | 默认只允许核 BH 吸积。`GCBH_OFFNUCLEAR=1` 让星团内和游离 BH 在出生后共享当前宿主的吸积时间窗及 Eddington 比。增长影响轨道和入核质量。没有共享供气上限或反馈，属于高效供气假设。 |
+| 出生半径 | 一次只形成一个星团时也从 Sérsic 累积分布抽取半径，使用独立随机序列。会改变迁移时间和入核比例，包括未开 SMS 的运行。 |
+| 配对分析 | 同一批初始条件分别运行两组。比较仅核吸积、允许核外吸积但只计核 BH 光、允许核外吸积并计全部 BH 光。三者均加存活碰撞产物的光。按宿主合计，输出光度函数、累积数密度及入核诊断。 |
+| 加速与复现 | `GCBH_FAST_WINDS=1` 使用编译后的恒星风计算。配对脚本启用它。运行元数据记录前身星下限与核外开关，复现脚本拒绝复用缺少这两项或设置不符的批次。其他参数改变仍需新目录。 |
+
+## 推荐运行
+
+在仓库根目录执行。下列参数是研究基线，命令行程序的默认值可能不同。
+
+```bash
+python src/run.py --tree-dir TREE_DIR --output NEW_OUTPUT \
+    --accretion-time 20.0 --disrupt Jacobi --Eddington-mode episodic --Eddington 1.0 --ex-situ tide --f_h time --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.2 --p2 7.0 --p3 0.5 --r_h evo --ts-m 0.2 --ts-r 0.2 --SMS
 ```
---accretion-time 20.0 --disrupt Jacobi --Eddington-mode episodic --Eddington 1.0 --ex-situ tide --f_h time --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.2 --p2 7.0 --p3 0.5 --r_h evo --ts-m 0.2 --ts-r 0.2 --SMS
-```
 
-Use 1:1 conversion. A living collision product arriving at the existing 1 pc sink immediately collapses and merges. Keep natural collapse for products outside. Sample singletons from the same inverse Sérsic CDF on a separate RNG stream. Compare nuclear-only growth against GCBH_OFFNUCLEAR=1 on identical births, at one Eddington rate in both runs. Sum light by current host branch before counting sources. Keep the two arms and the extended run's nuclear-only light separate.
+配对实验先按 [PROJ](PROJ.md) 编译恒星风库，再用 `bash src/runpair.sh TREE_DIR OUTPUT_DIR 0 2`。将 0 改为 1 并换输出目录即可开启核外吸积。脚本固定随机种子 1212，关闭气体预算否决，默认终点 z=3.99。需要更低红移时设 `FINAL_Z=1.9`。吸积窗固定 20 Myr，只有专门的对照实验才调整。
+
+## 结果边界与验证
+
+- [配对流程](PAIRED.md) 的 37 棵树设计在低红移仅用其中 32 棵。与历史 63 棵树加权测光样本分开使用。配对光度未计普通恒星、尘埃、滤光片、颜色和形态选择，不能直接解读为观测 LRD 数密度。
+- 前身星边界与 QSO1 共 4 项测试通过。单星团半径、多星团采样、恒星风及三个产物同时入核检查通过。仓库缺少完整测试所需的清单与固定树，本次未完成八棵树测试或重跑配对样本。
+- 代码、依赖和测试移入 src，配对选树移入 dl，分析移入 plot，说明移入 AI。后续每次提交都在这里记录新功能与重跑要求。
+
+## 此前的主要功能
+
+- 支持 Jacobi 解体、半质量半径演化、潮汐释放及间歇吸积。历史 LRD 流程支持分层权重、BC03 测光和 81 条观测记录。
+- QSO1 分析保留速度符号和误差，分别按观测点与模板排名。已有 1970 棵树的历史筛选，区分累计进入 1 pc 的质量与 6 pc 内的 NSC 质量。

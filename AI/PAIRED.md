@@ -1,33 +1,33 @@
 # Fixed-window LRD comparison
 
-Parameter choices for future runs are in AI/STATE.md. Source base 607678ba65313c19010e27f15ae34be372aef7a3. Use Python 3.12, Linux, a C compiler and requirements-lrd.txt. All commands below run from the model directory. The parent directory holds the selected inputs and the paired outputs. This package contains 37 selected trees, with the complete lookup retained to verify the sampling frame.
+Parameter choices for future runs are in AI/STATE.md. Source base 607678ba65313c19010e27f15ae34be372aef7a3. Use Python 3.12, Linux, a C compiler and src/requirements-lrd.txt. All commands below run from the model directory. The parent directory holds the selected inputs and the paired outputs. The original experiment used 37 selected trees. Supply ../data/fixed_trees/ with its id_lookup_large_dark.csv and ../data/targets_z0_dark.json separately. Use fresh output directories for the ≥100 solar mass precursor model.
 
 ## Rebuild
 
 ```bash
-python -m pip install -r requirements-lrd.txt
-JOBS=4 bash reproduce.sh
+python -m pip install -r src/requirements-lrd.txt
+JOBS=4 bash src/reproduce.sh
 ```
 
-The script compiles the optional stellar-wind loop, checks its results against NumPy, checks the singleton distribution and the simultaneous arrival of two SMSs, selects the original sample, runs both arms, then builds the figures. Existing batches with run_metadata.json are reused. To recompute from scratch, extract just model/ and data/ into a new parent directory. To regenerate only the figures and tables from bundled branch histories run the following.
+The script compiles the optional stellar-wind loop, checks its results against NumPy, checks the singleton distribution and the simultaneous arrival of three stellar products, selects the original sample, runs both arms, then builds the figures. Reuse requires matching precursor threshold and off-nuclear mode in run_metadata.json. To recompute from scratch, extract just model/ and data/ into a new parent directory. To regenerate only the figures and tables from bundled branch histories run the following.
 
 ```bash
-python compare.py
-python diagnostic.py
+python plot/compare.py
+python plot/diagnostic.py
 ```
 
 ## Larger runs
 
-Use a separate working directory with the complete uploaded fixed_trees catalogue for the following examples. The selected subset in this bundle alone cannot execute a full-box run. For production, partition the complete lookup using batch.py in the same layout as this bundle. Use disjoint file_index sets and preserve every original halo_id_z0. Each argument after the output directory of batch.py is one file_index. A single massive halo may take minutes or longer. Budget for potentially large per-branch temporary deposition files. For a full sample change postprocessing weights to 1/V for each independent simulation. The supplied compare.py assumes the 37-tree design.
+Use a separate working directory with the complete uploaded fixed_trees catalogue for the following examples. The original subset alone cannot execute a full-box run. For production, partition the complete lookup using dl/batch.py in the same layout as this bundle. Use disjoint file_index sets and preserve every original halo_id_z0. Each argument after the output directory of dl/batch.py is one file_index. A single massive halo may take minutes or longer. Budget for potentially large per-branch temporary deposition files. For a full sample change postprocessing weights to 1/V for each independent simulation. The supplied plot/compare.py assumes the 37-tree design.
 
 ```bash
 gcc -O3 -ffp-contract=off -shared -fPIC src/winds.c -lm -o src/winds.so
-python batch.py ../part 5568 5807
-FINAL_Z=3.99 bash runpair.sh ../part ../nuclear 0 2
-FINAL_Z=3.99 bash runpair.sh ../part ../extended 1 2
+python dl/batch.py ../part 5568 5807
+FINAL_Z=3.99 bash src/runpair.sh ../part ../nuclear 0 2
+FINAL_Z=3.99 bash src/runpair.sh ../part ../extended 1 2
 ```
 
-runpair.sh accepts TREE_DIR OUTPUT_DIR OFFNUCLEAR [MAIN_JOBS]. It sets GCBH_SEED=1212 and GCBH_COMPACT=1. It uses the existing 3 Myr lifetime and disables the optional gas veto. The underlying driver still supports other research workflows. Defaults in the wrapper are 20 Myr and z=3.99. Use FINAL_Z=1.9 for low-redshift data. The experimental ACCRETION_MYR override uses the existing driver convention, in which values at or below 1 denote a fraction of the dynamical time. No such fractions enter the supplied experiments.
+src/runpair.sh accepts TREE_DIR OUTPUT_DIR OFFNUCLEAR [MAIN_JOBS]. It sets GCBH_SEED=1212 and GCBH_COMPACT=1. It uses the existing 3 Myr lifetime and disables the optional gas veto. The underlying driver still supports other research workflows. Defaults in the wrapper are 20 Myr and z=3.99. Use FINAL_Z=1.9 for low-redshift data. The experimental ACCRETION_MYR override uses the existing driver convention, in which values at or below 1 denote a fraction of the dynamical time. No such fractions enter the supplied experiments.
 
 ## Definitions
 

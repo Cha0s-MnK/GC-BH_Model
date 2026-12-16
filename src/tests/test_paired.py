@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from scipy import special, stats
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "src"))
 from evo import f_SE
 from config import Rv
@@ -99,7 +99,7 @@ with TemporaryDirectory() as folder:
     birth = Redshift2CosmicAge(6.0)
     state = {"BranchId": 1, "Records": {}}
     with (d / "input").open("w") as f:
-        for i, mass in enumerate([12000.0, 21000.0], 1):
+        for i, mass in enumerate([100.0, 12000.0, 21000.0], 1):
             b = SMSBirthComponents(
                 BirthMassMsun=1.0e6,
                 PredictedSeedMsun=mass,
@@ -129,8 +129,8 @@ with TemporaryDirectory() as folder:
     )
     for kind in ["nuclear_arrival", "collapse", "bh_birth", "nuclear_incorporation"]:
         events = [e for e in state["Events"] if e["Event"] == kind]
-        assert len(events) == 2 and all(e["TimeGyr"] == birth for e in events)
+        assert len(events) == 3 and all(e["TimeGyr"] == birth for e in events)
     assert all(h["M_SMS_cen"] == 0 for h in hist)
-    np.testing.assert_allclose(result[:, 8].astype(float), [12000, 21000])
-    assert hist[-1]["M_SMBH_entry"] == 33000
-    print("two simultaneous SMS arrivals pass")
+    np.testing.assert_allclose(result[:, 8].astype(float), [100, 12000, 21000])
+    assert hist[-1]["M_SMBH_entry"] == 33100
+    print("three simultaneous EMS/SMS arrivals pass")

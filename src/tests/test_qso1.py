@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(root / 'src'), str(root / 'plot')]
 from run import _cumulative_central_events, WriteCentralEvents
 from sms import WithNuclearSMS

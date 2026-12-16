@@ -730,7 +730,7 @@ def evolve_single_halo(
             SMSRowByIndex[int(GlobalIndex)] = RowIndex
             Record = SMSState["Records"].get(int(GlobalIndex))
             if Record is None:
-                if m_imbh_init[RowIndex] * 1.0e5 >= 1.0e3:
+                if m_imbh_init[RowIndex] * 1.0e5 >= MIN_SEED_MSUN:
                     raise ValueError("SMS-enabled input lacks its immutable product state.")
                 continue
             if not Record["Collapsed"]:

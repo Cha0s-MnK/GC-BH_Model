@@ -657,6 +657,8 @@ def calcSigma_h(Mcl: float, r_h: float) -> float:
     Sigma_h = Mcl / (2.0 * PI * (np.cbrt(4.0) - 1) * (r_h ** 2))
     return check_finite_positive(Sigma_h, name="Projected half-mass surface density Sigma_h in M☉/pc²")
 
+MIN_SEED_MSUN = 100.0  # inclusive Rantala cut and luminous precursor threshold
+
 def calcMimbhEq9(Sigma_h: float, Z: float) -> float:
     """Eq.9: IMBH mass fit within the calibrated surface-density range."""
     Sigma_h = check_finite_positive(Sigma_h, name="Projected 2D half-mass surface density Sigma_h in M☉/pc²")
@@ -671,7 +673,7 @@ def calcMimbhEq9(Sigma_h: float, Z: float) -> float:
     lgSigma_h = math.log10(Sigma_h)
     Mimbh = 0.0 if Sigma_h < 10.0**lgSigma_crit else A * lgSigma_h + B * lgSigma_h**2 + C
     Mimbh = check_finite(Mimbh, name="Eq.9 IMBH mass Mimbh in M☉")
-    Mimbh = Mimbh if Mimbh >= 100.0 else 0.0
+    Mimbh = Mimbh if Mimbh >= MIN_SEED_MSUN else 0.0
     return Mimbh
 
 def calcMimbhEq10(Sigma_h: float, Z: float) -> float:
@@ -687,7 +689,7 @@ def calcMimbhEq10(Sigma_h: float, Z: float) -> float:
         D, E = - 611.27 * lgZ + 628.40, 2620.25 * lgZ - 3137.93
 
     Mimbh = check_finite(D * math.log10(Sigma_h) + E, name="Eq.10 IMBH mass Mimbh in M☉")
-    Mimbh = Mimbh if Mimbh >= 100.0 else 0.0
+    Mimbh = Mimbh if Mimbh >= MIN_SEED_MSUN else 0.0
     return Mimbh
 
 def imbh_mass_from_sigma_metallicity(sigma_h_msun_pc2: float, z_ratio: float) -> float:
@@ -699,7 +701,7 @@ def imbh_mass_from_sigma_metallicity(sigma_h_msun_pc2: float, z_ratio: float) ->
     #        RuntimeWarning, stacklevel=2)
 
     Mimbh = calcMimbhEq10(Sigma_h, Z) if math.log10(Sigma_h) > 5.2 else calcMimbhEq9(Sigma_h, Z)
-    return Mimbh if Mimbh >= 100.0 else 0.0
+    return Mimbh if Mimbh >= MIN_SEED_MSUN else 0.0
 
 def imbh_mass_from_cluster_mass(Mcl: float, fit: str) -> float:
     """Estimate a Vergara+2026 IMBH mass from birth stellar cluster mass.
@@ -816,7 +818,7 @@ def SMSBirthComponents(*, BirthMassMsun, PredictedSeedMsun, BirthTimeGyr, Lifeti
     # Do not silently cap a seed fit or apply the IMBH coefficient a second time.
     if PredictedSeedMsun > BirthMassMsun:
         raise ValueError("Predicted collision-product/seed mass exceeds birth stellar mass.")
-    CollisionProductMsun = PredictedSeedMsun if PredictedSeedMsun >= 1.0e3 else 0.0
+    CollisionProductMsun = PredictedSeedMsun if PredictedSeedMsun >= MIN_SEED_MSUN else 0.0
     return {
         "SeedPredictedMsun": PredictedSeedMsun,
         "OrdinaryBirthMassMsun": BirthMassMsun - PredictedSeedMsun,
@@ -828,7 +830,7 @@ def SMSBirthComponents(*, BirthMassMsun, PredictedSeedMsun, BirthTimeGyr, Lifeti
                                if PredictedSeedMsun > 0.0 else None,
         "CollapseTimeGyr": BirthTimeGyr + LifetimeMyr / 1.0e3 if CollisionProductMsun > 0.0 else BirthTimeGyr,
         "ProductClass": "SMS" if CollisionProductMsun >= 1.0e4 else (
-            "EMS" if CollisionProductMsun >= 1.0e3 else "none"),
+            "EMS" if CollisionProductMsun >= MIN_SEED_MSUN else "none"),
     }
 
 def EddingtonLuminosityErgS(*, MassMsun):

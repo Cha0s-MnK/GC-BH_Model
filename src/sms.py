@@ -11,7 +11,7 @@ import json
 import math
 from pathlib import Path
 import numpy as np
-from config import (ActiveAccretionTime, BlackbodyLuminosityPerAngstrom,
+from config import (MIN_SEED_MSUN, ActiveAccretionTime, BlackbodyLuminosityPerAngstrom,
                     EddingtonLuminosityErgS, NuclearBHLuminosityErgS,
                     CosmicAge2Redshift, Redshift2CosmicAge, check_finite_positive, NSC_RAD_PC,
                     grow_eddington_mass_msun, parse_exact_int64)
@@ -251,7 +251,7 @@ def WriteSMSDiagnostics(*, OutputDir, ScratchDir, HaloIds, Options, OutRedshifts
             Luminosities.append({
                 "HaloIdZ0": Branch["HaloIdZ0"], "BranchId": Branch["BranchId"],
                 "TimeGyr": TimeGyr,
-                "N_EMS_active": sum(1.0e3 <= Record["CollisionProductBirthMsun"] < 1.0e4 for Record in Live),
+                "N_EMS_active": sum(MIN_SEED_MSUN <= Record["CollisionProductBirthMsun"] < 1.0e4 for Record in Live),
                 "N_SMS_active": sum(Record["CollisionProductBirthMsun"] >= 1.0e4 for Record in Live),
                 "M_SMS_max": max((Record["CollisionProductBirthMsun"] for Record in Live), default=0.0),
                 "M_SMS_tot": LiveMass, "M_SMS_cen": CentralMass,

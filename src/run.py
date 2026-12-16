@@ -3642,7 +3642,7 @@ def main() -> None:
             "M_NSC_definition": (
                 "Cumulative evolved deposited stellar mass sampled from m_star_with_evo_msun inside "
                 f"{float(NSC_RAD_PC):g} pc. The fixed 0-1 pc sink/bin edge is included through the "
-                "deposited radial profile. With SMS enabled, also include living products at the sink. Never add M_star_arrived_1pc."
+                "deposited radial profile. Live products collapse on sink entry. Never add M_star_arrived_1pc."
             ),
             "M_IMBH_init_definition": "Initial IMBH seed mass assigned at GC formation.",
             "OffNuclearAccretion": os.getenv("GCBH_OFFNUCLEAR") == "1",
@@ -3677,6 +3677,8 @@ def main() -> None:
         }
         if SMSOptions is not None:
             metadata["SMS"] = {**SMSOptions, "SchemaVersion": 2, "Enabled": True,
+                               "MinProductMassMsun": MIN_SEED_MSUN,
+                               "OffNuclearAccretion": os.getenv("GCBH_OFFNUCLEAR") == "1",
                                "StellarSEDModeled": False, "SelectionEvaluated": False,
                                "LRDAbundanceModeled": False,
                                "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",

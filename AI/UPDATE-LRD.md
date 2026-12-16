@@ -17,10 +17,10 @@
 轻量包合并到仓库根目录，保留既有数据、FSPS 和其他脚本。完整包可单独解压。使用 Python 3.12，在根目录执行。前两条适用于两个包。
 
 ```bash
-python -m pip install -r requirements-lrd.txt
+python -m pip install -r src/requirements-lrd.txt
 python plot/plot_LRD.py --plot-dir _plots_LRD
 # 以下使用完整包
-python tests/smoke_lrd.py
+python src/tests/smoke_lrd.py
 python plot/reduce_LRD.py --output _reduced
 python plot/plot_LRD.py --input-dir _reduced --plot-dir _plots_reduced
 python plot/plot_Kong+2027b.py --out_dir data/lrd/kong_run --weights data/lrd/reference/weights.csv --plot-dir _plots_Kong
@@ -49,4 +49,4 @@ python plot/plot_Kong+2027b.py --out_dir _run63 --tree-dir _sample63 --weights _
 
 ## 仓库同步
 
-将运行示例和口径写入根 README，合并依赖清单并保留 tests/。建议在 .gitignore 排除 _scratch/、_sample63/、_run63/、_plots*/、_reduced/ 和 __pycache__/。固定树、events/ 与 kong_run/ 建议独立存放，提交前核对数据分发许可。勿用整个目录替换已有 data/。
+将运行示例和口径写入根 README，合并依赖清单并保留 src/tests/。建议在 .gitignore 排除 _scratch/、_sample63/、_run63/、_plots*/、_reduced/ 和 __pycache__/。固定树、events/ 与 kong_run/ 建议独立存放，提交前核对数据分发许可。勿用整个目录替换已有 data/。

@@ -15,6 +15,6 @@ for i, (lo, hi, n) in enumerate(
     print(i, ids)
     for j, x in enumerate(ids if i >= 4 else [ids]):
         subprocess.run(
-            ["python", "batch.py", f"../b{i}{j}", *map(str, x if i < 4 else [x])],
+            ["python", "dl/batch.py", f"../b{i}{j}", *map(str, x if i < 4 else [x])],
             check=True,
         )
