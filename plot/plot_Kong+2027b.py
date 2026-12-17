@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Kong et al. 2027 suite b figures for the High-z SMBH Seeds project.
-
-Run without arguments for the paper and LRD references. Use --out_dir RUN for the simulation suite. See --help for archive replays.
+Kong et al. 2027b. Seven LRD figures from a common, frozen experiment.
+Run without arguments or with --suite lrd. Use --out_dir RUN for simulation diagnostics.
 Author: Chuizheng Kong
-Date:   2026-12-10
+Date:   2026-12-17
 """
 # Licensed under BSD-3-Clause License - see LICENSE
 
@@ -47,9 +46,7 @@ from scipy.special import gammainc
 from matplotlib.backends.backend_pdf import PdfPages
 from scipy.integrate import cumulative_trapezoid
 from matplotlib.ticker import MultipleLocator
-import gzip
 import shutil
-from collections import defaultdict
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -2080,643 +2077,6 @@ def build_catalog(target):
     print(q.groupby("survey").size(), len(q))
 
 
-def reduce_events(D, outdir):
-    """Reduce the stage-2 event tables. These use the historical f_Edd = 2."""
-    from astropy.cosmology import FlatLambdaCDM
-
-    root = PROJECT_ROOT
-    outdir.mkdir(exist_ok=True, parents=True)
-    if outdir.resolve() in [D.resolve(), (root / "data/lrd/reference").resolve()]:
-        raise ValueError("Choose a separate output directory")
-    import config as c
-
-    C = FlatLambdaCDM(c.H0, c.Omega_m0)
-
-    def V(z):
-        return C.comoving_distance(z).value ** 3
-
-    W = pd.read_csv(D / "weights.csv").set_index("halo_id_z0")
-    out = []
-
-    def save(label, kind, z, hi, x, width, data):
-        v = data.reindex(W.index, fill_value=0)
-        var = 0
-        for _, g in W.groupby("bin"):
-            n = len(g)
-            N = g.w.sum()
-            var += N * N * (1 - n / N) * (v[g.index] / g.w).var() / n
-        out.append(
-            [
-                label,
-                kind,
-                z,
-                hi,
-                x,
-                width,
-                data.sum() / width,
-                np.sqrt(var) / width,
-                data[data != 0].index.map(lambda i: i if i >= 0 else -i - 1).nunique(),
-            ]
-        )
-
-    a = pd.read_csv(D / "opt.csv.gz")
-    orig = pd.read_csv(D / "events.csv.gz").query("zlo>=4.5")
-    np.testing.assert_allclose(a.weight, orig.weight)
-    assert (a.selected.to_numpy() == orig.selected.to_numpy()).all()
-
-    def mag(x):
-        return 31.4 - 2.5 * np.log10(x * 1e32 / (4 * np.pi * (10 * c.pc * 100) ** 2))
-
-    for label, flag, stars in [
-        ("Full", "selected", ["field", "gc"]),
-        ("YSC", "youngSel", ["young"]),
-    ]:
-        b = a[a[flag]].copy()
-        for k in ["uv", "opt", "bol"]:
-            b[k] = sum(b[k + s] for s in stars + ["ems", "bh"])
-        b["Muv"] = mag(b.uv)
-        b["Mopt"] = mag(b.opt)
-        b["intrinsic"] = np.log10(b.bol)
-        b["proxy"] = np.log10(5 * b.opt * 2.99792458e18 / 5100)
-        b["nuclear"] = np.log10(np.maximum(b.bolbh, 1))
-        for zl, zh in [(4.5, 6.5), (6.5, 8.5), (4.5, 4.9), (4.5, 6), (6, 8.5)]:
-            d = b[(b.z >= zl) & (b.z < zh)].copy()
-            d["w"] = (
-                d.weight
-                * np.where(d.zlo == 4.5, V(6.5) - V(4.5), V(8.5) - V(6.5))
-                / (V(zh) - V(zl))
-                * 1e-6
-            )
-            d["h"] = np.where(d.run == "rare", -d.h - 1, d.h)
-            if zh - zl == 2:
-                bright = d[(d.Muv >= -21.5) & (d.Muv < -18.5)]
-                save(
-                    label,
-                    "brightUV",
-                    zl,
-                    zh,
-                    (zl + zh) / 2,
-                    1,
-                    bright.groupby("h").w.sum(),
-                )
-            for k, centers in [
-                ("Muv", range(-24, -11)),
-                ("Mopt", range(-26, -13)),
-                ("intrinsic", range(40, 49)),
-                ("proxy", range(40, 49)),
-                ("nuclear", range(40, 49)),
-            ]:
-                for x in centers:
-                    m = d[(d[k] >= x - 0.5) & (d[k] < x + 0.5)]
-                    save(label, k, zl, zh, x, 1, m.groupby("h").w.sum())
-            if zh - zl == 2:
-                for x in np.arange(-23, -14, 0.5):
-                    m = d[(d.Muv >= x - 0.25) & (d.Muv < x + 0.25)]
-                    save(label, "MuvHalf", zl, zh, x, 0.5, m.groupby("h").w.sum())
-                save(
-                    label, "selected", zl, zh, (zl + zh) / 2, 1, d.groupby("h").w.sum()
-                )
-                print(
-                    label,
-                    zl,
-                    "n",
-                    d.w.sum() * 1e6,
-                    "max logbol",
-                    d.intrinsic.max(),
-                    "brightest",
-                    d.Muv.min(),
-                    "mean L5100 to true",
-                    np.average(10 ** (d.proxy - d.intrinsic), weights=d.w),
-                )
-    t = pd.read_csv(D / "contributions.csv")
-    for (k, z, lo), b in t.groupby(["series", "zlo", "lower"]):
-        if k not in ["Taylor", "Akins", "Greene", "LF", "all", "L44", "L45"]:
-            continue
-        width = 0.5 if k in ["Taylor", "Akins"] else 1
-        x = lo + width / 2 - (np.log10(2 * 1.26e38) if k == "Taylor" else 0)
-        hi = z + (
-            2.5
-            if k == "Taylor"
-            else 3
-            if k == "Greene" and z == 6
-            else 2
-            if k in ["Akins", "Greene", "LF"]
-            else 1
-        )
-        if k in ["all", "L44", "L45"]:
-            if z == 1.99:
-                hi = 2.5
-            x = (z + hi) / 2
-        save(
-            "MPB",
-            k,
-            z,
-            hi,
-            round(x, 5),
-            width,
-            b.assign(y=b.weight * b.density).groupby("h").y.sum(),
-        )
-    m = pd.DataFrame(out, columns="model type zl zh x width phi se hosts".split())
-    m.to_csv(outdir / "model.csv", index=False)
-
-    df = pd.read_csv(D / "events.csv.gz")
-    s = []
-    ct = []
-    parts = []
-    for z, d in df.groupby("zlo"):
-        l = d.bolems + d.bolbh
-        print(z, len(d), d.weight[d.selected].sum(), d.weight[d.bright].sum())
-        for variant in ["gc", "young", "new", "exotic"]:
-            b = d[variant + "Bright"]
-            u = d[variant + "Sel"]
-            ct.append(
-                [
-                    z,
-                    variant,
-                    *[
-                        d.weight[i].sum()
-                        for i in [
-                            d.bright,
-                            b,
-                            d.selected,
-                            u,
-                            u & d.selected,
-                            d.selected & ~u,
-                            u & ~d.selected,
-                        ]
-                    ],
-                    d.loc[u, "h"].nunique(),
-                ]
-            )
-        for label, mask in [
-            ("selected", d.selected),
-            ("bright", d.bright),
-            ("active", l > 0),
-            ("L44", l >= 1e44),
-            ("selectedL44", d.selected & (l >= 1e44)),
-            ("both", d.selected & (d.bolbh > 0) & (d.bolems > 0)),
-            ("selectedBH", d.selected & (d.bolbh > 0)),
-            ("youngSel", d.youngSel),
-        ]:
-            a = d[mask]
-            if a.empty:
-                continue
-            w = a.weight.values
-
-            def quant(f):
-                ix = np.argsort(f)
-                return f[ix][
-                    np.searchsorted(
-                        np.cumsum(w[ix]), np.array([0.16, 0.5, 0.84]) * w.sum()
-                    )
-                ]
-
-            for band in ["bol", "uv", "opt", "Ks" if z == 2.1 else "444"]:
-                F, G, Y, N, E, B = [
-                    a[band + k].values
-                    for k in ["field", "gc", "young", "new", "ems", "bh"]
-                ]
-                T = F + G + E + B
-                f = F / T
-                s.append(
-                    [
-                        z,
-                        label,
-                        band,
-                        w.sum(),
-                        a.h.nunique(),
-                        *quant(f),
-                        np.average(f, weights=w),
-                        np.average(f, weights=T * w),
-                        np.average(f < 0.1, weights=w),
-                        np.average(f > 0.5, weights=w),
-                        *[(w * x).sum() / (w * T).sum() for x in [G, Y, N, E, B]],
-                        np.average((Y + E + B) / T, weights=w),
-                        np.average((N + E + B) / T, weights=w),
-                    ]
-                )
-                if label == "selected":
-                    for h, p in a.assign(wL=w * T, wF=w * F).groupby("h"):
-                        parts.append(
-                            [z, band, h, p.weight.sum(), p.wF.sum(), p.wL.sum()]
-                        )
-    m = pd.DataFrame(
-        s,
-        columns="zlo sample band n hosts p16 median p84 mean luminosity_share below10 above50 gc_share young_share new_share ems_share bh_share young_kept_mean new_kept_mean".split(),
-    )
-    m.to_csv(outdir / "fractions.csv", index=False)
-    pd.DataFrame(parts, columns="zlo band h n field_lum total_lum".split()).to_csv(
-        outdir / "hosts.csv", index=False
-    )
-    c = pd.DataFrame(
-        ct,
-        columns="zlo variant bright_full bright_reduced selected_full selected_reduced retained lost gained hosts_reduced".split(),
-    )
-    c.to_csv(outdir / "counts.csv", index=False)
-    print(c.round(4).to_string(index=False))
-    print(
-        m.query('sample=="selected" or sample=="L44" or sample=="bright" and zlo==2.1')
-        .round(4)
-        .to_string(index=False)
-    )
-
-    q = pd.read_csv(D / "funnel_hosts.csv")
-    q.groupby(["zl", "sample"])[["F444", "red", "colour", "compact"]].sum().to_csv(
-        outdir / "funnel.csv"
-    )
-    shutil.copyfile(D / "rare.csv", outdir / "rare.csv")
-    x = df
-    rows = []
-    for z in [4.5, 6.5]:
-        u = x[(x.zlo == z) & x.selected]
-        for i, b in enumerate(["bol", "uv", "opt", "444"]):
-            F, G, Y, E, B = [
-                u[b + k].values for k in ["field", "gc", "young", "ems", "bh"]
-            ]
-            T = F + G + E + B
-            w = u.weight.values
-
-            def quant(v):
-                order = np.argsort(v)
-                return np.interp(
-                    [0.16, 0.5, 0.84], w[order].cumsum() / w.sum(), v[order]
-                )
-
-            lost = (F + G - Y) / T
-            cut = (Y + E + B) / T
-            rows.append(
-                [
-                    z,
-                    b,
-                    *quant(lost),
-                    *quant(-2.5 * np.log10(np.maximum(cut, 1.0e-100))),
-                    np.average(cut, weights=T * w),
-                ]
-            )
-    a = pd.DataFrame(
-        rows,
-        columns="zlo band loss16 loss50 loss84 dmag16 dmag50 dmag84 integrated_kept".split(),
-    )
-    a.to_csv(outdir / "young.csv", index=False)
-    print(a.round(3).to_string(index=False))
-
-
-def lrd_figures(D, out, obs_path):
-    fig = ax = None
-    out.mkdir(exist_ok=True, parents=True)
-    print("Stage-2 comparison from tables in", D.resolve())
-    obs = pd.read_csv(obs_path).fillna({"limit": ""})
-    mod = pd.read_csv(D / "model.csv")
-    rare = pd.read_csv(D / "rare.csv")
-    teal = "#007970"
-    blue = "#3455a1"
-    red = "#c04320"
-    purple = "#854688"
-    gold = "#ae6900"
-    grey = "#526275"
-    mpl.rcParams.update(
-        {
-            "font.size": 10,
-            "axes.spines.right": False,
-            "axes.spines.top": False,
-            "pdf.fonttype": 42,
-            "axes.labelcolor": "#172d40",
-            "axes.titlelocation": "left",
-            "axes.titleweight": "bold",
-            "axes.titlepad": 10,
-            "legend.fontsize": 8.7,
-        }
-    )
-    pdf = PdfPages(out / "LRD-observations.pdf")
-    seen = set()
-
-    def page(title, sub):
-        nonlocal fig, ax
-        fig, ax = plt.subplots(1, 2, figsize=(11.8, 5.9))
-        fig.subplots_adjust(
-            left=0.088, right=0.969, bottom=0.206, top=0.763, wspace=0.255
-        )
-        fig.text(0.045, 0.917, title, fontsize=17, weight="bold", color="#132d43")
-        fig.text(0.045, 0.858, sub, fontsize=10.3, color=grey)
-        for a in ax:
-            a.grid(axis="y", color="#e2e8ea", lw=0.7)
-            a.set_axisbelow(True)
-
-    def end(note):
-        for a in ax:
-            a.legend(
-                frameon=False, loc="lower left", handlelength=2.35, labelspacing=0.37
-            )
-        fig.text(0.045, 0.045, note, fontsize=9, color=grey)
-        pdf.savefig(fig)
-        plt.close(fig)
-
-    def dat(a, s, k, z, c, marker, name=None):
-        t = obs[(obs.survey == s) & (obs.type == k) & (obs.zl == z)]
-        assert len(t), (s, k, z)
-        seen.update(t.index)
-        for i, r in enumerate(t.itertuples()):
-            y = np.log10(r.phi)
-            err = [
-                [y - np.log10(r.low) if r.low > 0 else 0],
-                [np.log10(r.high) - y if r.high > 0 else 0],
-            ]
-            a.errorbar(
-                r.x,
-                y,
-                yerr=0.25 if r.limit else err,
-                fmt=marker,
-                color=c,
-                mfc="white",
-                mew=1.3,
-                ms=5.8,
-                capsize=2,
-                lw=1.0,
-                uplims=r.limit == "upper",
-                lolims=r.limit == "lower",
-                label=(name or s) if not i else None,
-                zorder=5,
-            )
-
-    def model(a, k, z, zh, which, c, ls, label):
-        t = mod[
-            (mod.type == k) & (mod.zl == z) & (mod.zh == zh) & (mod.model == which)
-        ].sort_values("x")
-        assert len(t), (k, z, zh)
-        v = t.phi.where(t.phi > 0)
-        a.plot(t.x, np.log10(v), ls, marker="o", ms=3.7, color=c, lw=1.75, label=label)
-        if c == teal:
-            a.fill_between(
-                t.x,
-                np.log10((v - t.se).where(v > t.se)),
-                np.log10(v + t.se),
-                color=c,
-                alpha=0.12,
-                lw=0,
-            )
-
-    def pair(a, k, z, zh):
-        model(a, k, z, zh, "Full", teal, "-", "All components")
-
-    mag = r"$\log_{10}\,\Phi$  [cMpc$^{-3}$ mag$^{-1}$]"
-    dex = r"$\log_{10}\,\Phi$  [cMpc$^{-3}$ dex$^{-1}$]"
-    lum = r"$\log_{10}(L_{\rm bol}\,/\,{\rm erg\,s^{-1}})$"
-    page(
-        "01   Rest-frame ultraviolet luminosity function",
-        "The archived full sample passes colour, F444W and compactness cuts.",
-    )
-    for a, z in zip(ax, [4.5, 6.5]):
-        pair(a, "Muv", z, z + 2)
-        dat(a, "Kokorev24", "UV", z, red, "o", "Kokorev et al. 2024")
-        dat(a, "Greene24", "UV", z, purple, "s", "Greene et al. 2024")
-        a.set(
-            title=f"{z} < z < {z + 2}",
-            xlim=(-22.5, -13.7),
-            ylim=(-8.15, -3.55),
-            xlabel=r"$M_{1450}$  [AB mag]",
-            ylabel=mag,
-        )
-    end(
-        "Observed bins are 1 mag (Kokorev) and 0.5 mag (Greene). Teal shading shows sampling error only. Empty model bins are omitted."
-    )
-    page(
-        "02   Optical continuum and the bright end",
-        "The high-redshift model uses a 100 Å rest-frame window centred on 5100 Å. The lower-redshift panel shows observations only.",
-    )
-    a, b = ax
-    pair(a, "Mopt", 4.5, 4.9)
-    dat(a, "Ma25", "opt", 4.5, red, "s", "Ma et al. 2025, Table 2")
-    a.set(
-        title="4.5 < z < 4.9",
-        xlabel=r"$M_{5100}$  [AB mag]",
-        ylabel=mag,
-        xlim=(-25.6, -17.4),
-        ylim=(-9.55, -3.55),
-    )
-    dat(b, "Ma26 phot", "opt", 2.1, red, "o", "Ma et al. 2026, photometric")
-    dat(b, "Ma26 spec", "opt", 2.1, purple, "s", "Ma et al. 2026, calibrated")
-    dat(b, "Kapoor26", "opt", 1.9, gold, "^", "Kapoor et al. 2026, EIGER")
-    b.set(
-        title="1.9–2.5 and 2.10–2.55",
-        xlabel="Reported optical absolute magnitude [AB]",
-        ylabel=mag,
-        xlim=(-24.65, -19),
-        ylim=(-11.35, -4.4),
-    )
-    b.text(
-        0.04,
-        0.89,
-        "No baseline candidates at 2.10 < z < 2.55",
-        transform=b.transAxes,
-        fontsize=9,
-        color=teal,
-    )
-    end(
-        "Ma 2026 uses 5500 Å in the text and 5100 Å in Table 2. EIGER uses 5100 Å. Values are shown as published, with no colour conversion."
-    )
-    page(
-        "03   Bolometric luminosity functions by emission component",
-        "Teal and blue include stellar light from selected candidates. Grey counts all active main-progenitor nuclei, without a colour cut.",
-    )
-    for a, z in zip(ax, [4.5, 6.5]):
-        pair(a, "intrinsic", z, z + 2)
-        model(a, "LF", z, z + 2, "MPB", grey, ":", "Active BHs only")
-        dat(a, "Kokorev24", "bol", z, red, "o", "Kokorev et al. 2024")
-        dat(a, "Greene24", "bol", z, purple, "s", "Greene et al. 2024")
-        a.set(
-            title=f"{z} < z < {z + 2}",
-            xlabel=lum,
-            ylabel=dex,
-            xlim=(40.55, 47.55),
-            ylim=(-8.95, -3.25),
-        )
-    end(
-        "Published luminosities are inferred from SED fits or emission lines. The model uses intrinsic power. AGN and galaxy luminosities have different definitions."
-    )
-    page(
-        "04   Sensitivity to the bolometric correction",
-        "The 5100 Å estimate applies a factor of five to the entire selected continuum. This tests the estimator on the model SED.",
-    )
-    for a, z, zh, z1, z2 in zip(ax, [4, 6], [6, 9], [4.5, 6], [6, 8.5]):
-        model(a, "intrinsic", z1, z2, "Full", teal, "-", "Intrinsic galaxy luminosity")
-        model(
-            a, "proxy", z1, z2, "Full", blue, "--", r"$5\,\lambda L_\lambda(5100\,\AA)$"
-        )
-        model(a, "Greene", z, zh, "MPB", grey, ":", "Active BHs only")
-        dat(a, "Greene25", "bol", z, red, "o", "Greene et al. 2025, Fig. 3")
-        a.set(
-            title=f"Observed {z}–{zh}   /   selected model {z1}–{z2}",
-            xlabel=lum,
-            ylabel=dex,
-            xlim=(40.6, 46),
-            ylim=(-8.5, -3.25),
-        )
-    end(
-        "The active BH curve uses the full observed redshift interval. Purple data in the original figure were digitized. Lower errors at log L = 43 are clipped there."
-    )
-    page(
-        "05   Bright AGN in COSMOS-Web",
-        "Akins et al. infer high intrinsic AGN luminosities from reddened SEDs. Points show their full sample. Model curves use 0.5 dex bins.",
-    )
-    for a, z in zip(ax, [5, 7]):
-        model(a, "Akins", z, z + 2, "MPB", teal, "-", "Active main-progenitor BHs")
-        dat(a, "Akins24", "bol", z, red, "s", "Akins et al. 2024, Table 3")
-        a.set(
-            title=f"{z} < z < {z + 2}",
-            xlabel=lum,
-            ylabel=dex,
-            xlim=(40.7, 47.5),
-            ylim=(-8.4, -2.3),
-        )
-    end(
-        "The simulation samples 63 descendants. A lack of massive hosts limits the bright tail. The survey and simulation volumes differ substantially."
-    )
-    page(
-        "06   Number density and active black hole masses",
-        "Activity, colour and broad-line cuts select different populations. Only the high-redshift mass panel includes a separate rare-branch calculation.",
-    )
-    a, b = ax
-    for k, c, ls, label in [
-        ("all", grey, "-", "All active nuclei"),
-        ("L44", blue, "--", r"$L_{\rm BH}\geq10^{44}$ erg/s"),
-        ("L45", purple, ":", r"$L_{\rm BH}\geq10^{45}$ erg/s"),
-    ]:
-        t = mod[mod.type == k]
-        a.stairs(
-            np.log10(t.phi.where(t.phi > 0)),
-            np.r_[t.zl, t.zh.iloc[-1]],
-            baseline=None,
-            color=c,
-            ls=ls,
-            lw=1.7,
-            label=label,
-        )
-    for i, r in enumerate(mod.query('type=="selected" and model=="Full"').itertuples()):
-        a.errorbar(
-            r.x,
-            np.log10(r.phi),
-            xerr=1,
-            fmt="D",
-            ms=5,
-            c=teal,
-            label="LRD colour selection" if not i else None,
-        )
-    for s, z, c, m, l in [
-        ("NEXUS", 2.3, red, "o", "NEXUS broad Hα"),
-        ("Ma26 photometric", 2.1, gold, "s", "Ma 2026 phot."),
-        ("Ma26 calibrated", 2.1, "#763752", "^", "Ma 2026 calibrated"),
-    ]:
-        for i, lo in enumerate(obs[obs.survey == s].zl):
-            dat(a, s, "n", lo, c, m, l if i == 0 else "_nolegend_")
-    a.set(
-        title="Redshift evolution",
-        xlabel="Redshift",
-        ylabel=r"$\log_{10}\,n$  [cMpc$^{-3}$]",
-        xlim=(1.65, 10.6),
-        ylim=(-9.65, -3),
-    )
-    model(b, "Taylor", 7, 9.5, "MPB", teal, "-", "Active nuclei, 7–9.5")
-    b.plot(6.25, np.log10(rare.phi.sum()), "*", ms=11, c=blue, label="Rare MPBs, 7–9.5")
-    dat(b, "Taylor26", "BH", 7, red, "s", "Taylor et al. 2026, 7–9.5")
-    dat(b, "Kokorev24", "BH", 4.5, purple, "o", "Kokorev 2024, 4.5–6.5")
-    b.set(
-        title="Active BH mass function",
-        xlabel=r"$\log_{10}(M_{\rm BH}/M_\odot)$",
-        ylabel=dex,
-        xlim=(3, 8.9),
-        ylim=(-9.45, -3.15),
-    )
-    end(
-        "Kokorev masses assume Eddington-limited emission. Taylor masses use broad Hβ. The blue star replaces the empty sampled bin. Arrows mark limits."
-    )
-    page(
-        "07   Which criterion removes luminous galaxies?",
-        "Weighted abundances after cumulative cuts. The UV panel uses the three detected bright bins in both Kokorev redshift intervals.",
-    )
-    q = pd.read_csv(D / "funnel.csv")
-    for a, key, title in zip(
-        ax,
-        ["UV", "bol"],
-        [r"$-21.5 \leq M_{1450} < -18.5$", r"$L_{\rm galaxy} \geq 10^{44.5}$ erg/s"],
-    ):
-        for z, clr in [(4.5, teal), (6.5, blue)]:
-            u = q.query("zl==@z and sample==@key").iloc[0]
-            v = u[["F444", "red", "colour", "compact"]].to_numpy(float)
-            a.plot(range(4), np.log10(v), "-o", c=clr, label=f"{z} < z < {z + 2}")
-            for i, y in enumerate(v):
-                a.annotate(
-                    f"{y:.3g}",
-                    (i, np.log10(y)),
-                    xytext=(0, 9 if z == 4.5 else -15),
-                    textcoords="offset points",
-                    ha="center",
-                    color=clr,
-                )
-        a.set(
-            title=title,
-            xticks=range(4),
-            xticklabels=["F444W", "Red colours", "All colours", "Compact"],
-            ylim=(-1.86, 3.65),
-            xlim=(-0.28, 3.28),
-            ylabel=r"$\log_{10}(n / 10^{-6}\,\mathrm{cMpc}^{-3})$",
-        )
-    end(
-        "Numbers beside points are linear densities per million comoving Mpc³. Compactness uses the F444W aperture ratio. No photometric noise is applied."
-    )
-    pdf.close()
-    assert len(seen) == len(obs)
-
-    q = pd.read_csv(D / "fractions.csv").query('sample=="selected"')
-    fig, axes = plt.subplots(
-        1, 2, figsize=(10.6, 4.25), layout="constrained", sharey=True
-    )
-    for ax, z in zip(axes, [4.5, 6.5]):
-        a = q[q.zlo == z].set_index("band").loc[["bol", "uv", "opt", "444"]]
-        left = np.zeros(4)
-        for col, label, color in [
-            ("luminosity_share", "Field", "#0a797c"),
-            ("gc_share", "All cluster-born stars", "#88c7b8"),
-            ("ems_share", "EMS", "#eeac4d"),
-            ("bh_share", "Nuclear BH", "#404875"),
-        ]:
-            v = a[col].values * 100
-            ax.barh(range(4), v, left=left, color=color, label=label, height=0.62)
-            for i, val in enumerate(v):
-                if val > 9:
-                    ax.text(
-                        left[i] + val / 2,
-                        i,
-                        f"{val:.1f}%",
-                        va="center",
-                        ha="center",
-                        fontsize=9,
-                        color="white"
-                        if col in ["luminosity_share", "bh_share"]
-                        else "#192633",
-                    )
-            left += v
-        np.testing.assert_allclose(left, 100)
-        ax.set(
-            xlim=(0, 100),
-            yticks=range(4),
-            yticklabels=["Bolometric", "1450 Å", "5500 Å", "F444W"],
-            title=f"{z} < z < {z + 2}",
-            xlabel="Share of weighted signal (%)",
-        )
-        ax.spines[["left", "right", "top"]].set_visible(False)
-        ax.tick_params(axis="y", length=0)
-    axes[0].invert_yaxis()
-    fig.legend(
-        *axes[0].get_legend_handles_labels(),
-        loc="outside lower center",
-        ncol=4,
-        frameon=False,
-    )
-    fig.suptitle("LRD candidates selected with all components", weight="bold")
-    fig.savefig(out / "Field-stars.pdf")
-    plt.close(fig)
-
-
 def kinematics(D, out):
     with np.load(D / "allprofiles.npz") as archive:
         f = dict(archive)
@@ -2817,2126 +2177,6 @@ def kinematics(D, out):
     plt.close(fig)
 
 
-def read_gzip_json(path):
-    with gzip.open(path, "rt", encoding="utf-8") as stream:
-        return json.load(stream)
-
-
-def shell_history(root, out):
-    from astropy.cosmology import FlatLambdaCDM
-    import config as c
-
-    D = out
-    cos = FlatLambdaCDM(c.H0, c.Omega_m0)
-
-    def vol(t):
-        z = c.CosmicAge2Redshift(t)
-        return cos.comoving_distance(z).value ** 3
-
-    V = (35 / 0.6774) ** 3
-    shell = (
-        cos.comoving_distance(8.5).value ** 3 - cos.comoving_distance(6.5).value ** 3
-    )
-    x = pd.read_csv(root / "stage2/rare-resolved.csv", float_precision="round_trip")
-    r = []
-    for row in x.itertuples():
-        d = read_gzip_json(root / f"stage2/rare/sms_halo{row.h}.gz")
-        if d["MPBBranchId"] != row.b:
-            continue
-        br = next(j for j in d["Branches"] if j["BranchId"] == row.b)
-        ev = [
-            e for e in br["CentralHistory"] if row.start <= e["t_cosmic_gyr"] < row.end
-        ]
-        assert ev[0]["t_cosmic_gyr"] == row.start
-        for cut in [44.0, 44.5, 45.0]:
-            count = 0
-            for i, e in enumerate(ev):
-                t = e["t_cosmic_gyr"]
-                end = ev[i + 1]["t_cosmic_gyr"] if i < len(ev) - 1 else row.end
-                L = 2 * 1.26e38 * e["M_SMBH_current"]
-                if L <= 0:
-                    continue
-                start = t + max(0, c.Eddington_time_Gyr / 2 * np.log(10**cut / L))
-                if end > start:
-                    count += (vol(start) - vol(end)) / shell / V
-            r.append([row.h, row.b, row.z, cut, count])
-    o = pd.DataFrame(r, columns="h branch z cut density".split())
-    o.to_csv(D / "rare_mpb.csv", index=False)
-    print(o.groupby("cut").density.agg(["sum", "size", np.count_nonzero]))
-    print(o.query("density>0").to_string(index=False))
-    p = pd.read_csv(root / "stage2/maximal.csv.gz").query("6.5<z<8.5 and win>0")
-    sel = 2 * 1.26e38 * p.m2 * np.exp(2 * p.win / c.Eddington_time_Gyr) >= 1e44
-    assert set(zip(p.h[sel], p.b[sel], p.z[sel].round(6))) <= set(
-        zip(x.h, x.b, x.z.round(6))
-    )
-    x = pd.read_csv(LRD / "events/contributions.csv")
-    w = pd.read_csv(LRD / "events/weights.csv").set_index("halo_id_z0")
-    stats = []
-    for (series, z, lo), b in x.groupby(["series", "zlo", "lower"]):
-        y = w.join(b.set_index("h").density).fillna(0)
-        se = 0.0
-        for _, g in y.groupby("bin"):
-            n = len(g)
-            N = g.w.sum()
-            se += N * N * (1 - n / N) * g.density.var() / n
-        stats.append(
-            [series, z, lo, (y.w * y.density).sum(), np.sqrt(se), (y.density > 0).sum()]
-        )
-    s = pd.DataFrame(stats, columns="series zlo lower density se hosts".split())
-    s.to_csv(D / "stats.csv", index=False)
-    print(
-        s.query(
-            'series=="LF" and density>0 or series=="allWide" or series=="brightWide"'
-        ).to_string(index=False)
-    )
-    for lo in [4.5, 6.5]:
-        h = s[s.zlo == lo]
-        assert np.isclose(
-            h[h.series == "LF"].density.sum(),
-            h[h.series == "allWide"].density.iloc[0],
-            atol=1e-14,
-        )
-    plt.rcParams.update(
-        {
-            "font.size": 10,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "pdf.fonttype": 42,
-        }
-    )
-    fig, axes = plt.subplots(
-        1, 2, figsize=(10.7, 4.6), sharey=True, layout="constrained"
-    )
-    for lo, ax in zip([4.5, 6.5], axes):
-        h = s.query('series=="LF" and zlo==@lo and density>0')
-        ax.errorbar(
-            h.lower + 0.5,
-            h.density,
-            yerr=h.se,
-            fmt="o-",
-            capsize=3,
-            color="#007476",
-            label="Active MPBs, shell average",
-        )
-        o = pd.read_csv(LRD / "kokorev.csv").query('type=="bol" and zmin==@lo')
-        for k, t in enumerate(o.itertuples()):
-            z = 10**t.logPhi
-            err = (
-                [[z * (1 - 10**-t.sig)], [z * (10**t.sig - 1)]]
-                if np.isfinite(t.sig)
-                else 0.52 * z
-            )
-            ax.errorbar(
-                t.x,
-                z,
-                xerr=0.5,
-                yerr=err,
-                lolims=t.limit == "lower",
-                uplims=t.limit == "upper",
-                color="#b34b1c",
-                capsize=3,
-                fmt="s",
-                label="Kokorev+24 LRDs" if not k else None,
-            )
-        if lo == 6.5:
-            rare = pd.read_csv(D / "rare_mpb.csv")
-            y = (
-                rare.query("cut==44.5").density.sum()
-                - rare.query("cut==45").density.sum()
-            )
-            ax.scatter(
-                [45], [y], color="#6553a7", marker="*", s=96, label="Resolved rare MPBs"
-            )
-        ax.set(
-            yscale="log",
-            xlim=(40.35, 47.8),
-            ylim=(1e-8, 8e-4),
-            xlabel=r"$\log_{10}(L_{\rm bol}/{\rm erg\,s^{-1}})$",
-            title=f"{lo} < z < {lo + 2}",
-        )
-        ax.grid(axis="y", alpha=0.2)
-        ax.legend(loc="lower left", frameon=False, fontsize=9)
-    axes[0].set_ylabel(r"$\Phi$ [cMpc$^{-3}$ dex$^{-1}$]")
-    fig.supxlabel(
-        "Teal: 63 weighted trees   /   1 dex bins   /   No LRD cuts on model BHs   /   Empty model bins omitted",
-        fontsize=9,
-    )
-    fig.savefig(D / "Fig.06_shell_LF.pdf")
-
-    plt.close(fig)
-
-
-def history_figures(root, out):
-    """Read the archived field-star timing, survey and line-response experiments."""
-    plt.rcParams.update(
-        {
-            "font.size": 10,
-            "axes.spines.right": False,
-            "axes.spines.top": False,
-            "pdf.fonttype": 42,
-        }
-    )
-    fig, axs = plt.subplots(2, 2, figsize=(10, 7.7), layout="constrained")
-    d = pd.read_csv(root / "obs/kokorev.csv")
-    for row, z in enumerate([4.5, 6.5]):
-        ax = axs[row, 0]
-        a = d.query('type=="UV" and zmin==@z')
-        ax.errorbar(
-            a.x,
-            a.logPhi,
-            yerr=a.sig.fillna(0.25),
-            uplims=a.limit == "upper",
-            fmt="o",
-            color="#222436",
-            ms=4,
-            capsize=3,
-            label="Kokorev et al. 2024",
-        )
-        g = pd.read_csv(root / "compare/obs.csv").query(
-            'survey=="Greene24" and type=="UV" and zl==@z'
-        )
-        ax.errorbar(
-            g.x,
-            np.log10(g.phi),
-            yerr=[np.log10(g.phi / g.low), np.log10(g.high / g.phi)],
-            fmt="s",
-            color="#835387",
-            ms=4,
-            capsize=2,
-            label="Greene et al. 2024",
-        )
-        for folder, clr, lbl in [
-            ("fine", "#036c85", "Node burst"),
-            ("middle", "#c45126", "Midpoint"),
-        ]:
-            q = pd.read_csv(root / "results" / folder / "lf.csv").query(
-                'kind=="UV" and sample=="selected" and model=="C" and zl==@z and x<=-17 and x>=-22'
-            )
-            ax.plot(q.x, np.log10(q.phi.where(q.phi > 0)), ".-", c=clr, label=lbl, ms=9)
-        ax.set(
-            xlim=(-16.7, -22.5),
-            ylim=(-7.7, -3.2),
-            ylabel=r"$\log_{10}\,\Phi$  [cMpc$^{-3}$ mag$^{-1}$]",
-            title=f"{z} < z < {z + 2}    /    Mixed model",
-            xlabel=r"$M_{1450}$  [AB]",
-        )
-        if row == 0:
-            ax.legend(frameon=False, fontsize=8, loc="lower left")
-        ax = axs[row, 1]
-        for dx, folder, n, clr, lbl in [
-            (-0.18, "fine", 512, "#036c85", "Node burst"),
-            (0.18, "middle", 128, "#c45126", "Midpoint"),
-        ]:
-            q = (
-                pd.read_csv(root / f"results/{folder}/survey{n}.csv")
-                .query("zl==@z")[["stars", "A", "B", "C"]]
-                .sum()
-            )
-            b = ax.bar(np.arange(4) + dx, q, 0.35, color=clr, label=lbl)
-            ax.bar_label(b, fmt="%.1f", fontsize=8, padding=3)
-        ax.set(
-            xticks=range(4),
-            xticklabels=["Stars", "A", "B", "C"],
-            ylabel="Expected candidates",
-            title=f"{z} < z < {z + 2}    /    Four survey fields",
-            ylim=(0, 300 if not row else 11),
-        )
-        if row == 0:
-            ax.legend(frameon=False, fontsize=8)
-    fig.suptitle(
-        "GC–BH model   /   UV luminosity function and depth-limited counts", size=14
-    )
-    fig.savefig(out / "LRD.pdf")
-
-    plt.close(fig)
-    shell_history(root, out)
-    d = root / "stage2"
-    rare = pd.read_csv(d / "rare-resolved.csv")
-    combined = (
-        pd.read_csv(d / "combined.csv")
-        .query("quantity=='selected'")
-        .set_index("model")
-        .loc[["stars", "A", "B", "C"]]
-    )
-    noon = pd.read_csv(d / "noon.csv").query("model=='C' and EW!='allPhotons'")
-    fig, (a, b, c) = plt.subplots(1, 3, figsize=(13.6, 4.3), layout="constrained")
-    a.loglog(
-        rare.limit,
-        rare.peak,
-        "o",
-        ms=4,
-        color="#007970",
-        label=f"{len(rare)} resolved windows",
-    )
-    a.axhline(1e44, ls="--", color="0.5")
-    a.plot(
-        [rare.limit.min(), rare.limit.max()],
-        [rare.limit.min(), rare.limit.max()],
-        ":",
-        color="0.5",
-    )
-    a.set(
-        xlabel="Instant delivery bound [erg/s]",
-        ylabel="Resolved peak [erg/s]",
-        title="a   EMS + nuclear BH   6.5 < z < 8.5",
-    )
-    a.legend(frameon=False)
-    b.bar(range(4), combined.exact, label="Resolved windows", color="#007970")
-    b.bar(
-        range(4),
-        combined.sampled,
-        bottom=combined.exact,
-        yerr=combined.SE,
-        label="Weighted remainder",
-        color="#88c7b8",
-    )
-    b.set(
-        xticks=range(4),
-        xticklabels=["Stars", "+ EMS", "+ BH", "+ both"],
-        ylabel=r"$n$ [$10^{-6}$ cMpc$^{-3}$]",
-        title="b   Candidates   6.5 < z < 8.5",
-    )
-    b.legend(frameon=False)
-    c.errorbar(
-        noon.EW.astype(int), noon.selected, yerr=noon.SE, fmt="o-", color="#007970"
-    )
-    for row, clr in zip(
-        pd.read_csv(LRD / "ma2026.csv").itertuples(), ["#3455a1", "#b74720"]
-    ):
-        c.axhline(row.n_per_million, color=clr, label="Ma et al. " + row.sample)
-        c.axhspan(
-            row.n_per_million - row.minus,
-            row.n_per_million + row.plus,
-            color=clr,
-            alpha=0.1,
-        )
-    c.set(
-        xticks=[0, 300, 800],
-        yscale="symlog",
-        ylim=(0, 35),
-        xlabel="Imposed rest Hα EW [Å]",
-        ylabel=r"$n$ [$10^{-6}$ cMpc$^{-3}$], $M_{5500}<-20.5$",
-        title="c   Line response   2.10 < z < 2.55",
-    )
-    c.legend(frameon=False, fontsize=8)
-    fig.savefig(out / "LRD-stage2.pdf")
-    plt.close(fig)
-
-
-def paired_comparison(root, out):
-    """Replay archived paired luminosities only. No changes to BH evolution."""
-    from config import (
-        EddingtonLuminosityErgS,
-        Eddington_time_Gyr as tau,
-        Redshift2CosmicAge as age,
-        CosmicAge2Redshift as red,
-    )
-
-    L = EddingtonLuminosityErgS(MassMsun=1.0)
-    step = 0.0005
-    T = np.arange(age(10) + step / 2, age(4), step)
-    Z = np.array([red(t) for t in T])
-    cache_dir = out / "reduced"
-    cache_dir.mkdir(exist_ok=True)
-
-    def exposure(t, windows):
-        return sum(
-            (np.clip(t - a, 0, b - a) for a, b in windows),
-            np.zeros_like(t, dtype=float),
-        )
-
-    def process(path, off):
-        d = read_gzip_json(path)
-        halo = int(path.stem[8:])
-        branches = sorted(d["Branches"], key=lambda b: (b["EndGyr"], b["Terminal"]))
-        carry = {}
-        early = 0
-        error = 0
-        n = 0
-        totals = []
-        arrival = {
-            e["GlobalIndex"]: e for e in d["Events"] if e["Event"] == "nuclear_arrival"
-        }
-        collapse = {
-            e["GlobalIndex"]: e for e in d["Events"] if e["Event"] == "collapse"
-        }
-        assert len(collapse) == sum(e["Event"] == "collapse" for e in d["Events"])
-        for i, e in arrival.items():
-            c = collapse[i]
-            assert (
-                e["TimeGyr"] == c["TimeGyr"]
-                and c["ActualBHMassMsun"] == e["CollisionProductBirthMsun"]
-            )
-            early += 1
-        rows = []
-        for b in branches:
-            w = b["Episodes"]
-            ix = np.arange(*np.searchsorted(T, [b["StartGyr"], b["EndGyr"]]))
-            if not len(ix) and not b["Products"]:
-                continue
-            t = T[ix]
-            active = np.zeros(len(t), bool)
-            for a, end in w:
-                active |= (t >= a) & (t < end)
-            x = exposure(t, w)
-            h = b["CentralHistory"]
-            times = np.array([r["t_cosmic_gyr"] for r in h])
-            mass = np.array([r["M_SMBH_current"] for r in h])
-            j = times.searchsorted(t, "right") - 1
-            nuclear = np.zeros_like(t)
-            if len(h):
-                use = (j >= 0) & active
-                nuclear[use] = mass[j[use]] * np.exp(
-                    (x[use] - exposure(times[j[use]], w)) / tau
-                )
-            sms = np.zeros(len(t) + 1)
-            outside = sms.copy()
-            p = [r for r in b["Products"] if r["SeedPredictedMsun"] > 0]
-            if p:
-                start = np.array([r["HostStartGyr"] for r in p])
-                birth = np.array([r["BHFormationTimeGyr"] for r in p])
-                stop = np.array(
-                    [
-                        r["ArrivalTimeGyr"]
-                        if r["ArrivalTimeGyr"] is not None
-                        else r["HostEndGyr"]
-                        for r in p
-                    ]
-                )
-                seed = np.array([r["SeedPredictedMsun"] for r in p])
-                sb = np.maximum(start, birth)
-                left, right = (
-                    t.searchsorted(start),
-                    t.searchsorted(np.maximum(start, np.minimum(stop, birth))),
-                )
-                np.add.at(sms, left, seed)
-                np.add.at(sms, right, -seed)
-                m0 = np.array([carry.get(r["GlobalIndex"], s) for r, s in zip(p, seed)])
-                val = m0 * np.exp(-exposure(sb, w) / tau) if off else m0
-                endmass = (
-                    val * np.exp(exposure(np.maximum(stop, sb), w) / tau)
-                    if off
-                    else val
-                )
-                if off:
-                    np.add.at(outside, t.searchsorted(sb), val)
-                    np.add.at(outside, t.searchsorted(np.maximum(sb, stop)), -val)
-                for r, m in zip(p, endmass):
-                    carry[r["GlobalIndex"]] = m
-            sms = np.maximum(sms[:-1].cumsum(), 0)
-            outside = np.maximum(outside[:-1].cumsum(), 0) * np.exp(x / tau) * active
-            use = sms + nuclear + outside > 1.0
-            if use.any():
-                rows.append(np.array([ix[use], nuclear[use], outside[use], sms[use]]))
-        for e in d["Events"]:
-            if e["Event"] == "nuclear_incorporation":
-                n += 1
-                error = max(
-                    error, abs(carry[e["GlobalIndex"]] / e["ActualBHMassMsun"] - 1)
-                )
-        a = np.concatenate(rows, axis=1) if rows else np.zeros((4, 0))
-        print(path, early, n, error, flush=True)
-        np.savez_compressed(
-            cache_dir / f"{halo}_{off}",
-            a=a,
-            early=early,
-            n=n,
-            error=error,
-            collapsed=len(collapse),
-        )
-
-    V = json.loads((root / "data/targets_z0_dark.json").read_text())[
-        "full_box_selection"
-    ]["volume_physical_cmpc3"]
-    m = pd.read_csv(root / "data/fixed_trees/id_lookup_large_dark.csv").set_index(
-        "halo_id_z0"
-    )
-    obs = pd.read_csv(LRD / "obs.csv").query("type=='bol'")
-    grid = np.linspace(0, 11, 4001)
-    D = cumulative_trapezoid(
-        (Omega_m0 * (1 + grid) ** 3 + Omega_Lambda0) ** -0.5, grid, initial=0
-    )
-    vol = (1 + Z) * np.interp(Z, grid, D) ** 2
-    modes = [
-        "Nuclear only",
-        "Nuclear light after off-centre growth",
-        "All accreting BHs",
-    ]
-    colors = ["#2456a4", "#8b5da8", "#cf4b26"]
-    bins = [(4, 6), (6, 9), (4.5, 6.5), (6.5, 8.5), (5, 7), (7, 9)]
-    groups = [(0, 50), (50, 500), (500, 1500), (1500, 5568), (5568, 5807), (5807, 6180)]
-    summary = []
-    samples = []
-    cat = []
-    epochs = []
-    for k, (lo, hi) in enumerate(groups):
-        pairs = []
-        for j in range(4):
-            base = root / f"r{k}{j}0"
-            ext = root / f"r{k}{j}1"
-            if k < 4 and j:
-                continue
-            if (k == 4 and j >= 2) or (k == 5 and j >= 1):
-                base, ext = ((root / f"z{k}{j}{v}") for v in [0, 1])
-            if not all((f / "run_metadata.json").is_file() for f in (base, ext)):
-                raise FileNotFoundError(base)
-            assert (base / "sms_birth.csv").read_bytes() == (
-                ext / "sms_birth.csv"
-            ).read_bytes()
-            for f in [base, ext]:
-                for p in f.glob("sms_halo*.gz"):
-                    cache = cache_dir / f"{p.stem[8:]}_{f.name[-1]}.npz"
-                    if not cache.exists() or cache.stat().st_mtime < p.stat().st_mtime:
-                        process(p, int(f.name[-1]))
-            pairs.append((base, ext))
-        n = sum(len(pd.read_csv(b / "haloSummary.csv")) for b, e in pairs)
-        nlong = sum(
-            len(pd.read_csv(b / "haloSummary.csv"))
-            for b, e in pairs
-            if not b.name.startswith("z")
-        )
-        for pair in pairs:
-            for off, f in enumerate(pair):
-                meta = json.loads((f / "run_metadata.json").read_text())
-                for key, value in dict(
-                    Eddington=1.0,
-                    N_S=2.2,
-                    p2=7.0,
-                    p3=0.5,
-                    accretion_duration_myr=20.0,
-                    disrupt="Jacobi",
-                    accretion_mode="episodic",
-                    ex_situ_mode="tide",
-                    f_h="time",
-                    fit="Rantala+2026",
-                    Mmin=1e5,
-                    IMBH=1.0,
-                    lg_cut_off_mass=7.0,
-                    r_h="evo",
-                    ts_m=0.2,
-                    ts_r=0.2,
-                    OffNuclearAccretion=bool(off),
-                ).items():
-                    assert meta[key] == value, (f, key)
-                x = pd.read_csv(f / "haloSummary.csv")
-                x["off"] = off
-                x["final_z"] = meta["final_redshift"]
-                x["batch"] = f.name
-                assert (x.M_SMS_cen == 0).all()
-                y = pd.read_csv(f / "haloSummaryByZ.csv")
-                y["off"] = off
-                epochs.append(y)
-                for r in x.itertuples():
-                    hid = r.hid_z0
-                    key = m.loc[hid, "simulation_key"]
-                    assert lo <= m.loc[hid, "file_index"] < hi
-                    w = (hi - lo) / n / V[key]
-                    wlong = (
-                        (hi - lo) / nlong / V[key] if not f.name.startswith("z") else 0
-                    )
-                    with np.load(cache_dir / f"{hid}_{off}.npz") as archive:
-                        data = dict(archive)
-                    assert data["error"] < 1e-7, (hid, float(data["error"]))
-                    summary.append(
-                        [
-                            hid,
-                            key,
-                            k,
-                            off,
-                            (hi - lo) / n,
-                            w,
-                            wlong,
-                            *[
-                                float(data[a])
-                                for a in ("early", "collapsed", "n", "error")
-                            ],
-                        ]
-                    )
-                    ix, nuc, outside, sms = data["a"]
-                    ix = ix.astype(int)
-                    for mode in [1, 2] if off else [0]:
-                        logL = np.log10(
-                            np.maximum(1.0, nuc + sms + (outside if mode == 2 else 0))
-                            * L
-                        )
-                        for zl, zh in bins:
-                            if zl < 7 and not wlong:
-                                continue
-                            weight = w if zl >= 7 else wlong
-                            use = (Z >= zl) & (Z < zh)
-                            wt = vol[ix] * use[ix] / vol[use].sum()
-                            for center in range(42, 50):
-                                density = (
-                                    weight
-                                    * wt[
-                                        (logL >= center - 0.5) & (logL < center + 0.5)
-                                    ].sum()
-                                )
-                                samples.append(
-                                    [
-                                        hid,
-                                        key,
-                                        k,
-                                        mode,
-                                        zl,
-                                        zh,
-                                        center,
-                                        density,
-                                        weight * wt[logL >= center].sum(),
-                                    ]
-                                )
-                cat.append(x)
-    s = pd.DataFrame(
-        summary,
-        columns="hid_z0 simulation stratum off N_over_n_z7 weight_z7 weight_long early collapsed sms_origin_sinks max_rel_error".split(),
-    )
-    s.merge(pd.concat(cat), on=["hid_z0", "off"]).to_csv(
-        out / "paired.csv", index=False
-    )
-    pd.concat(epochs).to_csv(out / "epochs.csv", index=False)
-    df = pd.DataFrame(
-        samples, columns="halo simulation stratum mode zl zh logL phi n_ge".split()
-    )
-    df.to_csv(out / "contributions.csv", index=False)
-    keys = ["mode", "zl", "zh", "logL"]
-    res = df.groupby(keys)[["phi", "n_ge"]].sum().reset_index()
-    res.to_csv(out / "luminosity.csv", index=False)
-    obs.to_csv(out / "obs.csv", index=False)
-    print(
-        s.groupby(["simulation", "off"]).agg(
-            {
-                "hid_z0": "size",
-                "early": "sum",
-                "collapsed": "sum",
-                "max_rel_error": "max",
-            }
-        )
-    )
-    print(res.query("logL==45 and zl in [4,6]"))
-    fig, axes = plt.subplots(3, 2, figsize=(10, 10.2), sharex=True, sharey=True)
-    for ax, (zl, zh) in zip(axes.flat, bins):
-        for mode in [0, 1, 2]:
-            a = res.query("mode==@mode and zl==@zl and zh==@zh")
-            ax.plot(
-                a.logL,
-                a.phi.where(a.phi > 0),
-                color=colors[mode],
-                lw=2,
-                ls=["-", "--", "-"][mode],
-                marker=["o", "s", "^"][mode],
-                ms=4,
-                label=modes[mode],
-            )
-        for r in obs.query("zl==@zl and zh==@zh").itertuples():
-            up = r.limit == "upper"
-            c = "#1e2734" if r.survey != "Greene24" else "#7c828d"
-            ax.errorbar(
-                r.x,
-                r.phi,
-                [
-                    [r.phi - r.low if np.isfinite(r.low) else 0],
-                    [r.high - r.phi if np.isfinite(r.high) else 0],
-                ],
-                fmt="v" if up else ("D" if r.survey == "Greene24" else "o"),
-                mfc="white",
-                color=c,
-                capsize=2,
-                ms=5,
-            )
-        ax.set(
-            yscale="log", ylim=(1e-10, 1e-1), xlim=(41.75, 48.3), xticks=range(42, 49)
-        )
-        ax.set_yticks([1e-2, 1e-4, 1e-6, 1e-8, 1e-10])
-        ax.grid(axis="y", alpha=0.18)
-        ax.spines[["right", "top"]].set_visible(False)
-        ax.text(
-            0.03,
-            1.04,
-            f"{zl:g} ≤ z < {zh:g}",
-            transform=ax.transAxes,
-            weight="bold",
-            fontsize=12,
-        )
-        ax.text(
-            0.97,
-            1.04,
-            "Akins+24"
-            if zl in [5, 7]
-            else "Greene+25"
-            if zl in [4, 6]
-            else "Kokorev+24  /  Greene+24",
-            ha="right",
-            transform=ax.transAxes,
-            fontsize=9,
-        )
-    for ax in axes[:, 0]:
-        ax.set_ylabel(r"$\Phi$  [cMpc$^{-3}$ dex$^{-1}$]")
-    for ax in axes[2]:
-        ax.set_xlabel(r"$\log_{10}(L_{\rm bol}\,/\,{\rm erg\ s^{-1}})$")
-    fig.suptitle(
-        "Accreting black holes and live collision products",
-        x=0.08,
-        ha="left",
-        y=0.985,
-        fontsize=16,
-        weight="bold",
-    )
-    fig.legend(
-        *axes.flat[0].get_legend_handles_labels(),
-        loc="upper left",
-        bbox_to_anchor=(0.07, 0.95),
-        ncol=3,
-        frameon=False,
-    )
-    fig.text(
-        0.08,
-        0.022,
-        "Each model curve includes EMS/SMS light. Open symbols show LRD data. Downward triangles denote upper limits.\nOne source per branch, without colour or size cuts. Fixed 20 Myr windows at one Eddington rate.",
-        fontsize=9,
-    )
-    fig.tight_layout(rect=[0, 0.06, 1, 0.91])
-    fig.savefig(out / "comparison.png", dpi=180)
-
-    plt.close(fig)
-    s = pd.read_csv(out / "paired.csv")
-    grid = np.linspace(0, 11, 4001)
-    D = cumulative_trapezoid(
-        (Omega_m0 * (1 + grid) ** 3 + Omega_Lambda0) ** -0.5, grid, initial=0
-    )
-    vol = (1 + Z) * np.interp(Z, grid, D) ** 2
-    rows = []
-    arrivals = []
-    for r in s.itertuples():
-        h = r.hid_z0
-        with np.load(cache_dir / f"{h}_{r.off}.npz") as archive:
-            ix, nu, wand, sms = archive["a"]
-        ix = ix.astype(int)
-        for mode in [1, 2] if r.off else [0]:
-            lum = (sms + nu + (wand if mode == 2 else 0)) * L
-            for lo in np.arange(4.0, 9.0, 0.5):
-                if lo < 7 and r.final_z > 4:
-                    continue
-                use = (Z >= lo) & (Z < lo + 0.5)
-                w = r.weight_long if lo < 7 else r.weight_z7
-                wt = vol[ix] * use[ix] / vol[use].sum() * w
-                for threshold in [44, 45, 46]:
-                    rows.append(
-                        [h, mode, lo, threshold, wt[lum >= 10.0**threshold].sum()]
-                    )
-        d = read_gzip_json(root / f"{r.batch}/sms_halo{h}.gz")
-        births = {}
-        collapses = {}
-        entries = {}
-        early = {}
-        for e in d["Events"]:
-            i = e["GlobalIndex"]
-            target = {
-                "bh_birth": births,
-                "collapse": collapses,
-                "nuclear_incorporation": entries,
-                "nuclear_arrival": early,
-            }.get(e["Event"])
-            if target is not None:
-                assert i not in target
-                target[i] = e
-        for i, e in early.items():
-            for events in [births, collapses, entries]:
-                assert events[i]["TimeGyr"] == e["TimeGyr"]
-                assert np.isclose(
-                    events[i]["ActualBHMassMsun"],
-                    e["CollisionProductBirthMsun"],
-                    rtol=1e-12,
-                )
-        sinks = [
-            e
-            for b in d["Branches"]
-            for e in b["CentralHistory"]
-            if e["event_type"] == "local_sink" and e["delta_M_SMBH_entry"] > 0
-        ]
-        assert len(sinks) == r.n_sunk, (h, len(sinks), r.n_sunk)
-        assert np.isclose(
-            sum(e["delta_M_SMBH_entry"] for e in sinks),
-            pd.read_csv(root / f"{r.batch}/python_evo_summary.csv")
-            .query("hid_z0==@h and status<0")
-            .M_IMBH_final.sum(),
-        )
-        arrivals.append(
-            [
-                h,
-                r.off,
-                r.final_z,
-                len(sinks),
-                sum(e["delta_M_SMBH_init"] for e in sinks),
-                sum(e["delta_M_SMBH_entry"] for e in sinks),
-                len(early),
-                sum(e["ProductClass"] == "SMS" for e in early.values()),
-                len(collapses),
-                sum(e["ProductClass"] == "SMS" for e in collapses.values()),
-            ]
-        )
-    a = pd.DataFrame(
-        arrivals,
-        columns="hid_z0 off final_z sinks seed_mass entry_mass early early_SMS collapses SMS".split(),
-    )
-    a.to_csv(out / "delivery.csv", index=False)
-    print(a.groupby(["final_z", "off"]).sum())
-    q = pd.DataFrame(rows, columns="halo mode zl threshold density".split())
-    q.to_csv(out / "threshold_by_tree.csv", index=False)
-    q = q.groupby(["mode", "zl", "threshold"]).density.sum().reset_index()
-    q.to_csv(out / "threshold.csv", index=False)
-    fig, axs = plt.subplots(1, 3, figsize=(11, 4), sharey=True)
-    for ax, threshold in zip(axs, [44, 45, 46]):
-        for mode, c, marker, label in zip(
-            range(3),
-            ["#2456a4", "#8b5da8", "#cf4b26"],
-            "os^",
-            [
-                "Nuclear only",
-                "Nuclear light after off-centre growth",
-                "All accreting BHs",
-            ],
-        ):
-            sub = q.query("mode==@mode and threshold==@threshold")
-            ax.plot(
-                sub.zl + 0.25,
-                sub.density.where(sub.density > 0),
-                color=c,
-                marker=marker,
-                ms=4,
-                ls="--" if mode == 1 else "-",
-                label=label,
-            )
-        ax.set(
-            yscale="log",
-            ylim=(1e-10, 2e-2),
-            xlabel="Redshift",
-            xticks=range(4, 10),
-            xlim=(4, 9),
-        )
-        ax.set_title(r"$L_{\rm bol}\geq 10^{%d}\ {\rm erg\ s^{-1}}$" % threshold)
-        ax.grid(axis="y", alpha=0.2)
-        ax.axvline(7, color="#939aa2", lw=1, ls=":")
-        ax.spines[["top", "right"]].set_visible(False)
-    axs[0].set_ylabel(r"Number density [cMpc$^{-3}$]")
-    fig.legend(
-        *axs[0].get_legend_handles_labels(), loc="upper center", frameon=False, ncol=3
-    )
-    fig.text(
-        0.065,
-        0.03,
-        "All curves include live EMS/SMS light. Blank bins have zero detections. The sample expands from 32 to 37 trees at z = 7.",
-        fontsize=9,
-    )
-    fig.tight_layout(rect=[0, 0.07, 1, 0.92])
-    fig.savefig(out / "threshold.png", dpi=180)
-
-    plt.close(fig)
-
-
-def paired_hosts(root, out):
-    """Accept the full paired archive or the small EMS host summary."""
-    if (root / "r000/run_metadata.json").exists():
-        paired_comparison(root,out)
-        s = paired_counts(root, out)
-        paired_uv(root, out)
-    else:
-        s = pd.read_csv(root / "abundance.csv")
-    g = s.query("off==0 and survey=='model'")
-    edges = [*g.zl, g.zh.iloc[-1]]
-    fig, (ax, bx) = plt.subplots(
-        2,
-        1,
-        figsize=(7.6, 6.3),
-        sharex=True,
-        gridspec_kw={"height_ratios": [2.4, 1]},
-        layout="constrained",
-    )
-    blue, orange = "#16669a", "#b74926"
-    ax.stairs(
-        g.n0, edges, baseline=None, color=orange, lw=2.2, label=r"Live EMSs  $n_0$"
-    )
-    ax.stairs(
-        g.n1, edges, baseline=None, color=blue, lw=2.2, label=r"Host galaxies  $n_1$"
-    )
-    ax.set_yscale("log")
-    ax.set_ylim(6e-6, 1.2e-2)
-    ax.set_ylabel(r"Comoving density [cMpc$^{-3}$]")
-    ax.set_title(
-        "Live EMSs and their hosts before LRD selection", loc="left", weight="bold"
-    )
-    for name, color, marker, label in [
-        ("NEXUS", "#56368a", "o", "NEXUS broad Hα"),
-        ("Kokorev24", "#117967", "s", "Kokorev+24 UV bins"),
-    ]:
-        sub = s[(s.survey == name) & (s.off == 0)]
-        err = (
-            [sub.n_obs - sub.obs_low, sub.obs_high - sub.n_obs]
-            if name == "NEXUS"
-            else None
-        )
-        ax.errorbar(
-            (sub.zl + sub.zh) / 2,
-            sub.n_obs,
-            xerr=(sub.zh - sub.zl) / 2,
-            yerr=err,
-            fmt=marker,
-            color=color,
-            capsize=3,
-            label=label,
-        )
-    ax.legend(
-        ncol=2, loc="center right", bbox_to_anchor=(1, 0.39), fontsize=9, frameon=False
-    )
-    bx.stairs(g.mean_count, edges, baseline=None, color=blue, lw=2.2)
-    bx.set_ylabel(r"EMSs per host  $n_0/n_1$")
-    bx.set_xlabel("Redshift")
-    bx.set_xlim(4, 10)
-    bx.set_ylim(1, 4)
-    for axis in (ax, bx):
-        axis.spines[["top", "right"]].set_visible(False)
-        axis.grid(axis="y", alpha=0.18)
-    fig.supxlabel(
-        "Horizontal bars span survey bins. Kokorev+24 sums three 1-mag bins centred at −21, −20 and −19.\nModel curves include no black hole light, flux, colour or size cuts.",
-        fontsize=9,
-    )
-    for ext in ["pdf", "png"]:
-        fig.savefig(out / f"EMS_hosts.{ext}", dpi=180)
-
-    plt.close(fig)
-
-
-def paired_counts(root, out):
-    # Match the simulation clock in src/config.py. Volume constants cancel.
-    z = np.linspace(0, 12, 120001)
-    D = cumulative_trapezoid((0.307 * (1 + z) ** 3 + 0.693) ** (-0.5), z, initial=0)
-    tau = (
-        2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
-    )
-    time = tau * np.arcsinh(np.sqrt(0.693 / 0.307) / (1 + z) ** 1.5)
-    volume = D**3
-
-    def V(*, t):
-        return np.interp(t, time[::-1], volume[::-1])
-
-    def Segments(*, branches):
-        # Use each product only during its residence in the current galaxy.
-        # A transfer can leave a zero-duration record in the donor.
-        spans = defaultdict(list)
-        result = []
-        for b in branches:
-            changes = defaultdict(int)
-            for p in b["Products"]:
-                if p["ProductClass"] not in ("EMS", "SMS"):
-                    continue
-                assert p["HostBranchId"] == b["BranchId"]
-                a = max(b["StartGyr"], p["HostStartGyr"], p["BirthTimeGyr"])
-                e = min(
-                    b["EndGyr"],
-                    p["HostEndGyr"],
-                    p["BHFormationTimeGyr"],
-                    p["CollapseTimeGyr"],
-                )
-                if p["ArrivalTimeGyr"] is not None:
-                    e = min(e, p["ArrivalTimeGyr"])
-                if e > a:
-                    spans[p["GlobalIndex"]].append((a, e))
-                    changes[a] += 1
-                    changes[e] -= 1
-            count = 0
-            for t, delta in sorted(changes.items()):
-                if count:
-                    result.append((last, t, count))
-                count += delta
-                assert count >= 0
-                last = t
-            assert count == 0
-        for seq in spans.values():
-            seq.sort()
-            assert all(a[1] <= b[0] + 1e-10 for a, b in zip(seq, seq[1:]))
-        return np.asarray(result).reshape(-1, 3).T
-
-    obs = pd.read_csv(LRD / "obs.csv")
-    bins = [(i, i + 1, "model", np.nan, np.nan, np.nan) for i in range(4, 10)]
-    for row in obs.query("survey=='NEXUS' and type=='n' and zl>=4").itertuples():
-        bins.append((row.zl, row.zh, "NEXUS", row.phi, row.low, row.high))
-    for (l, h), group in obs.query(
-        "survey=='Kokorev24' and type=='UV' and -21<=x<=-19"
-    ).groupby(["zl", "zh"]):
-        assert set(group.x) == {-21, -20, -19}
-        bins.append((l, h, "Kokorev24", group.phi.sum(), np.nan, np.nan))
-
-    trees = pd.read_csv(out / "paired.csv")
-    assert not trees.duplicated(["hid_z0", "off"]).any()
-    rows = []
-    for r in trees.itertuples():
-        with gzip.open(root / r.batch / f"sms_halo{r.hid_z0}.gz") as f:
-            branches = json.load(f)["Branches"]
-        a, e, k = Segments(branches=branches)
-        for l, h, survey, *_ in bins:
-            if l < r.final_z:
-                continue
-            w = r.weight_z7 if l >= 7 else r.weight_long
-            assert w > 0
-            lower, upper = np.interp([l, h], z, volume)
-            dv = np.maximum(0, np.minimum(V(t=a), upper) - np.maximum(V(t=e), lower))
-            f = w * dv / (upper - lower)
-            rows.append(
-                dict(
-                    off=r.off,
-                    halo=r.hid_z0,
-                    simulation=r.simulation,
-                    stratum=r.stratum,
-                    zl=l,
-                    zh=h,
-                    survey=survey,
-                    weight=w,
-                    n0=f @ k,
-                    n1=f.sum(),
-                    multi=f[k >= 2].sum(),
-                )
-            )
-    bytree = pd.DataFrame(rows)
-    bytree.to_csv(out / "trees.csv", index=False)
-    summary = []
-    for off in (0, 1):
-        for l, h, survey, ref, lo, hi in bins:
-            g = bytree[(bytree.off == off) & (bytree.zl == l) & (bytree.zh == h)]
-            n0, n1 = g.n0.sum(), g.n1.sum()
-            assert n0 >= n1 > 0 and len(g) == (37 if l >= 7 else 32)
-            summary.append(
-                dict(
-                    off=off,
-                    zl=l,
-                    zh=h,
-                    survey=survey,
-                    trees=len(g),
-                    contributors=(g.n1 > 0).sum(),
-                    n0=n0,
-                    n1=n1,
-                    mean_count=n0 / n1,
-                    multi_fraction=g.multi.sum() / n1,
-                    max_tree_fraction=g.n1.max() / n1,
-                    n_obs=ref,
-                    obs_low=lo,
-                    obs_high=hi,
-                    required_fraction=ref / n1,
-                )
-            )
-    s = pd.DataFrame(summary)
-    print(s[s.off == 0].to_string(index=False))
-    print(
-        "Largest relative paired change",
-        abs(s[s.off == 1].n1.values / s[s.off == 0].n1.values - 1).max(),
-    )
-
-    # Reweight the same 32 descendants in every bin to isolate sample changes.
-    fixed = bytree.merge(
-        trees[["hid_z0", "off", "weight_long"]],
-        left_on=["halo", "off"],
-        right_on=["hid_z0", "off"],
-        validate="many_to_one",
-    )
-    fixed["n1_fixed"] = fixed.n1 * fixed.weight_long / fixed.weight
-    s = s.merge(
-        fixed.groupby(["off", "zl", "zh"]).n1_fixed.sum().reset_index(),
-        on=["off", "zl", "zh"],
-        validate="one_to_one",
-    )
-    s.to_csv(out / "abundance.csv", index=False)
-    return s
-
-
-def paired_uv(root, out):
-    # Match the simulation clock in src/config.py. Volume constants cancel.
-    z = np.linspace(0, 12, 120001)
-    D = cumulative_trapezoid((0.307 * (1 + z) ** 3 + 0.693) ** (-0.5), z, initial=0)
-    tau = (
-        2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
-    )
-    time = tau * np.arcsinh(np.sqrt(0.693 / 0.307) / (1 + z) ** 1.5)
-    volume = D**3
-
-    def V(*, t):
-        return np.interp(t, time[::-1], volume[::-1])
-
-    from scipy.interpolate import RegularGridInterpolator
-
-    here = LRD
-    ssp = pd.read_csv(here / "bc03.csv").pivot(
-        index="log10_age_gyr", columns="feh", values="M1450_AB_per_Msun"
-    )
-    assert not ssp.isna().any().any()
-    mag = RegularGridInterpolator((ssp.index, ssp.columns), ssp.values)
-
-    def bb(w):
-        nu = 2.99792458e18 / w
-        x = 4.79924307e-11 * nu / 6000.0
-        le = (
-            4
-            * np.pi
-            * 6.6743015e-11
-            * 1.988416e30
-            * 1.6726219259552e-27
-            * 2.99792458e8
-            / 6.652458705162e-29
-            * 1e7
-        )
-        return le * 15 / np.pi**4 * x**4 / np.expm1(x) / nu
-
-    zero = 4 * np.pi * (3.08567758149e19) ** 2 * 10 ** (-0.4 * 48.60)
-    ref = pd.read_csv(out / "abundance.csv").query("off==0 and survey=='Kokorev24'")
-    trees = pd.read_csv(out / "paired.csv").query("off==0 and final_z<4")
-    assert len(trees) == 32
-
-    def segments():
-        for r in trees.itertuples():
-            assert (
-                json.loads((root / r.batch / "run_metadata.json").read_text())["SMS"][
-                    "SMSTemperatureK"
-                ]
-                == 6000
-            )
-            for b in read_gzip_json(root / r.batch / f"sms_halo{r.hid_z0}.gz")[
-                "Branches"
-            ]:
-                stars = []
-                em = []
-                edges = set()
-                for p in b["Products"]:
-                    a = max(b["StartGyr"], p["HostStartGyr"], p["BirthTimeGyr"])
-                    e = min(b["EndGyr"], p["HostEndGyr"])
-                    if e <= a:
-                        continue
-                    stars.append(
-                        (
-                            a,
-                            e,
-                            p["BirthTimeGyr"],
-                            p["BirthFeH"],
-                            p["OrdinaryBirthMassMsun"],
-                        )
-                    )
-                    edges.update([a, e, p["BirthTimeGyr"] + 0.003])
-                    if p["ProductClass"] in ("EMS", "SMS"):
-                        d = min(
-                            e,
-                            p["CollapseTimeGyr"],
-                            p["BHFormationTimeGyr"],
-                            p["ArrivalTimeGyr"]
-                            if p["ArrivalTimeGyr"] is not None
-                            else e,
-                        )
-                        if d > a:
-                            em.append((a, d, p["CollisionProductBirthMsun"]))
-                            edges.add(d)
-                if not em:
-                    continue
-                s = np.array(stars)
-                edges = sorted(edges)
-                for a, e in zip(edges, edges[1:]):
-                    t = (a + e) / 2
-                    m = [v for l, h, v in em if l <= t < h]
-                    if m and e - a > 1e-13:
-                        yield (
-                            r,
-                            b["BranchId"],
-                            a,
-                            e,
-                            len(m),
-                            sum(m),
-                            s[(s[:, 0] <= t) & (s[:, 1] > t)],
-                        )
-
-    segs = list(segments())
-
-    def calculate(N):
-        rows = []
-        for r, b, a, e, k, m, s in segs:
-            tt = np.linspace(a, e, N + 1)
-            age = (tt[:-1, None] + tt[1:, None]) / 2 - s[:, 2]
-            fe = np.broadcast_to(
-                s[:, 3].clip(ssp.columns.min(), ssp.columns.max()), age.shape
-            )
-            lum = zero * 10 ** (-0.4 * mag((np.log10(age.clip(1e-4)), fe))) * s[:, 4]
-            for mode, L in [
-                ("all", lum.sum(1)),
-                ("young", (lum * (age < 0.003)).sum(1)),
-            ]:
-                uv = L + m * bb(1450)
-                M = -2.5 * np.log10(uv / zero)
-                R = m * bb(5100) / uv
-                rows.extend(
-                    zip(
-                        [r.hid_z0] * N,
-                        [b] * N,
-                        [r.weight_long] * N,
-                        [mode] * N,
-                        tt[:-1],
-                        tt[1:],
-                        [k] * N,
-                        [m] * N,
-                        M,
-                        R,
-                    )
-                )
-        return pd.DataFrame(
-            rows, columns="halo branch weight mode a e count mass M1450 ratio".split()
-        )
-
-    summary = []
-    for N in (32, 128, 256):
-        df = calculate(N)
-        for row in ref.itertuples():
-            l, h = np.interp([row.zl, row.zh], z, volume)
-            df["n"] = (
-                df.weight
-                * np.maximum(0, np.minimum(V(t=df.a), h) - np.maximum(V(t=df.e), l))
-                / (h - l)
-            )
-            for mode, g in df[df.n > 0].groupby("mode"):
-                assert np.isclose(g.n.sum(), row.n1, rtol=1e-8, atol=1e-14)
-                u = g.query("-21.5<=M1450< -18.5").sort_values("ratio")
-                n = u.n.sum()
-                by = u.groupby("halo").n.sum()
-                print(N, row.zl, mode, n, len(by), u.ratio.max(), g.M1450.min())
-                q = (
-                    np.interp([0.5, 0.9], (u.n.cumsum() - 0.5 * u.n) / n, u.ratio)
-                    if n
-                    else [np.nan] * 2
-                )
-                summary.append(
-                    dict(
-                        steps=N,
-                        zl=row.zl,
-                        zh=row.zh,
-                        mode=mode,
-                        hosts=row.n1,
-                        uv=n,
-                        obs=row.n_obs,
-                        trees=len(by),
-                        largest=by.max() / n,
-                        multi=u.n[u["count"] >= 2].sum() / n,
-                        R50=q[0],
-                        R90=q[1],
-                        Rmax=u.ratio.max(),
-                        Rmax_all=g.ratio.max(),
-                        brightest=g.M1450.min(),
-                    )
-                )
-                if N == 256:
-                    by.to_csv(out / f"trees_{mode}_{row.zl}.csv")
-                    u.groupby(
-                        pd.cut(u.M1450, [-21.5, -20.5, -19.5, -18.5], right=False),
-                        observed=False,
-                    ).n.sum().to_csv(out / f"lf_{mode}_{row.zl}.csv")
-    pd.DataFrame(summary).to_csv(out / "summary.csv", index=False)
-
-
-def progress_bands(fits_path, destination, extended=False):
-    """Legacy 6000 K archive. populations replaces bb with a fresh 5000 K integral."""
-    from astropy.io import fits
-    from astropy.io.votable import parse_single_table
-
-    root = LRD
-    hd = fits.open(fits_path)
-    stop = np.searchsorted(hd[-2].data, 2.e9)+1 if extended else 47
-    age = hd[-2].data[1:stop] / 1.0e9
-    w = hd[-1].data.astype(float)
-    tab = pd.read_csv(root / "bc03.csv").pivot(
-        index="feh", columns="age_gyr", values="M1450_AB_per_Msun"
-    )
-    assert np.allclose(age, tab.columns[: len(age)])
-    X = np.stack([x.data[1:stop] for x in hd[1:8]]).astype(float)
-    X = X.reshape(-1, len(w)) * w**2
-    target = 10 ** (-0.4 * tab.values[:, : len(age)].ravel())
-
-    def mono(x, u):
-        i = w.searchsorted(u)
-        return x[:, i - 1] + (x[:, i] - x[:, i - 1]) * (u - w[i - 1]) / (
-            w[i] - w[i - 1]
-        )
-
-    X *= (target / mono(X, 1450))[:, None]
-    zero = 4 * np.pi * (3.0856775814913673e19) ** 2 * 10 ** (-0.4 * 48.6)
-    nu = 2.99792458e18 / w
-    x = 6.62607015e-27 * nu / 1.380649e-16 / 6000
-    bb = (
-        1.2570693440780086e38
-        / zero
-        * 15
-        / np.pi**4
-        * x**4
-        / np.expm1(np.minimum(700, x))
-        / nu
-    )
-    X = np.vstack((X, bb))
-    zs = np.linspace(3.98, 12.04, 404)
-    Y = np.empty((len(zs), len(X), 8))
-    Y[:, :, 0] = mono(X, 1450)
-    Y[:, :, 1] = mono(X, 5100)
-    for j, b in enumerate([115, 150, 200, 277, 356, 444]):
-        a = parse_single_table(str(root / f"filters/{b}.xml")).array
-        lam, T = [np.array(a[k]) for k in a.dtype.names[:2]]
-        for k, red in enumerate(zs):
-            i, l = np.searchsorted(w, [lam.min() / (1 + red), lam.max() / (1 + red)])
-            wave = w[i:l]
-            wt = np.interp(wave * (1 + red), lam, T) * np.gradient(wave) / wave
-            wt /= wt.sum()
-            wt[wave < 1216] = 0
-            Y[k, :, 2 + j] = X[:, i:l] @ wt
-    np.savez_compressed(
-        destination,
-        age=age,
-        feh=tab.index.values,
-        zs=zs,
-        ssp=Y[:, :-1].reshape(len(zs), 7, len(age), 8),
-        bb=Y[:, -1],
-        **({"living":hd[-3].data[1:stop,1:].astype(float)} if extended else {}),
-    )
-    print(age[-1], Y[0, -1])
-
-    hd.close()
-
-
-def recompute_progress(intervals, bands, cache, inv, edges, z, vol, D, V, zz, vv):
-    """Integrate 256 midpoints per live interval, weighted by shell overlap.
-
-    Interval columns are birth, start, end (Gyr), live EMS mass, EMS count,
-    coeval cluster count and ordinary birth mass. The stars array is ragged,
-    with one entry per coeval cluster in that order.
-    """
-    ns = 256
-    ids = intervals["ids"]
-    s = intervals["interval"]
-    stars = intervals["stars"]
-    host = intervals["tree"]
-    with np.load(bands) as archive:
-        data = dict(archive)
-    age, feh, zs, ssp, bb = [data[x] for x in ["age", "feh", "zs", "ssp", "bb"]]
-    ssp = ssp.transpose(0, 2, 1, 3)
-
-    def interp(x, g):
-        y = np.interp(x, g, np.arange(len(g)))
-        i = np.minimum(y.astype(int), len(g) - 2)
-        return i, y - i
-
-    j, y = interp(stars[:, 0], feh)
-    idx = np.repeat(np.arange(len(s)), s[:, 5].astype(int))
-    mass = np.zeros((len(s), 7))
-    np.add.at(mass, (idx, j), stars[:, 1] * (1 - y))
-    np.add.at(mass, (idx, j + 1), stars[:, 1] * y)
-    assert np.allclose(mass.sum(axis=1), s[:, 6])
-    times, ix = np.unique(s[:, :3], axis=0, return_inverse=True)
-    ix = ix.ravel()
-    order = np.argsort(ix)
-    ind = np.searchsorted(ix[order], np.arange(len(times) + 1))
-    print(len(s), len(times), len(ids), flush=True)
-    names = "hosts multi uv faint colour uv_colour phot uv_phot F444 uv_F444 red1 red2 ysc_colour".split()
-    tot = np.zeros((len(inv), len(edges) - 1, len(names)))
-    bins = np.linspace(-2, 2, 121)
-    hist = np.zeros((2, len(bins) - 1, len(bins) - 1))
-    vb = np.interp(edges, z, vol)
-    mbins = np.arange(-25.5, -9.49, 1.0)
-    lf = np.zeros((2, 3, len(mbins) - 1))
-    bright = np.full((2, 3), np.inf)
-    f444 = np.full((2, 3), np.inf)
-    uvedge = np.arange(-26, -9.99, 0.25)
-    iredge = np.arange(22, 38.01, 0.25)
-    joint = np.zeros((2, 2, len(uvedge) - 1, len(iredge) - 1))
-    stats = np.zeros((2, 3, 5))
-    dc = np.zeros((len(inv), 2))
-
-    for key, (birth, start, end) in enumerate(times):
-        if zz(end) > 12 or zz(start) < 4:
-            continue
-        te = np.linspace(start, end, ns + 1)
-        tm = (te[:-1] + te[1:]) / 2
-        redshift = zz(tm)
-        v = vv(te)
-        ia, fa = interp(np.log10(tm - birth), np.log10(age))
-        iz, fz = interp(redshift, zs)
-        spectrum = 0
-        ems = 0
-        for u, q in enumerate([1 - fz, fz]):
-            ems = ems + bb[iz + u] * q[:, None]
-            for l, p in enumerate([1 - fa, fa]):
-                spectrum = spectrum + ssp[iz + u, ia + l] * (q * p)[:, None, None]
-        dm = (
-            25
-            + 5 * np.log10(np.interp(redshift, z, D) * (1 + redshift))
-            - 2.5 * np.log10(1 + redshift)
-        )
-        weights = np.maximum(
-            0, np.minimum(v[:-1, None], vb[1:]) - np.maximum(v[1:, None], vb[:-1])
-        ) / np.diff(vb)
-        valid = np.flatnonzero(weights.sum(axis=0))
-
-        def colours(M):
-            a, b, c, d, e, f = [M[:, :, i] for i in range(2, 8)]
-            ok = a - c > -0.5
-            return ok & (a - b < 0.8) & (c - d > 0.7) & (c - e > 1), ok & (
-                b - c < 0.8
-            ) & (d - e > 0.6) & (d - f > 0.7)
-
-        for k in range(ind[key], ind[key + 1], 512):
-            rows = order[k : min(k + 512, ind[key + 1])]
-            tree = host[rows]
-            L = (mass[rows] @ spectrum.transpose(1, 0, 2).reshape(7, -1)).reshape(
-                len(rows), ns, 8
-            )
-            y1, y2 = colours(-2.5 * np.log10(np.maximum(L, 1.0e-60)))
-            em = s[rows, 3, None, None] * ems
-            L += em
-            frac = em[:, :, 1] / L[:, :, 1]
-            massfrac = s[rows, 3, None] / (s[rows, 6, None] + s[rows, 3, None])
-            M = -2.5 * np.log10(np.maximum(L, 1.0e-60))
-            uv = (M[:, :, 0] >= -21.5) & (M[:, :, 0] < -18.5)
-            faint = (M[:, :, 0] >= -21.5) & (M[:, :, 0] < -16.5)
-            r1, r2 = colours(M)
-            col = r1 | r2
-            det = M[:, :, 7] + dm < 27.7
-            cuts = [
-                np.ones_like(uv),
-                np.broadcast_to(s[rows, 4, None] > 1, uv.shape),
-                uv,
-                faint,
-                col,
-                uv & col,
-                det & col,
-                det & col & uv,
-                det,
-                det & uv,
-                r1,
-                r2,
-                y1 | y2,
-            ]
-            vals = np.stack(cuts, 1).reshape(-1, ns)
-            for b in valid:
-                contrib = (vals @ weights[:, b]).reshape(len(rows), -1) / V[
-                    (tree >= 5568).astype(int), None
-                ]
-                np.add.at(tot[:, b], tree, contrib)
-            for r, ii in enumerate([1, 5]):
-                if not np.any((valid >= ii) & (valid < ii + 4)):
-                    continue
-                dv = np.maximum(
-                    0, np.minimum(v[:-1], vb[ii + 4]) - np.maximum(v[1:], vb[ii])
-                ) / (vb[ii + 4] - vb[ii])
-                wght = dv[None, :] / V[(tree >= 5568).astype(int), None]
-                im = np.floor((M[:, :, 0] - uvedge[0]) * 4).astype(int)
-                jm = np.floor((M[:, :, 7] + dm - iredge[0]) * 4).astype(int)
-                active = (
-                    (im >= 0)
-                    & (im < len(uvedge) - 1)
-                    & (jm >= 0)
-                    & (jm < len(iredge) - 1)
-                )
-                flat = im * (len(iredge) - 1) + jm
-                for jj, sel in enumerate([active, active & col]):
-                    joint[r, jj] += np.bincount(
-                        flat[sel], weights=wght[sel], minlength=joint[r, jj].size
-                    ).reshape(joint[r, jj].shape)
-                for jj, keep in enumerate([True, col, uv]):
-                    ww = wght * keep
-                    stats[r, jj] += [
-                        ww.sum(),
-                        (ww * frac).sum(),
-                        (ww * massfrac).sum(),
-                        (ww * s[rows, 3, None]).sum(),
-                        (ww * s[rows, 6, None]).sum(),
-                    ]
-                for l, mask in enumerate([np.ones_like(col), col, col & det]):
-                    c = mask & (dv > 0)
-                    if c.any():
-                        mu = M[:, :, 0][c]
-                        bright[r, l] = min(bright[r, l], mu.min())
-                        f444[r, l] = min(f444[r, l], (M[:, :, 7] + dm)[c].min())
-                        lf[r, l] += np.bincount(
-                            np.clip(
-                                np.floor(mu - mbins[0]).astype(int) + 1, 0, len(mbins)
-                            ),
-                            weights=wght[c],
-                            minlength=len(mbins) + 1,
-                        )[1:-1]
-                np.add.at(dc[:, r], tree, (uv * col * wght).sum(axis=1))
-            if uv.any():
-                wt = (v[:-1] - v[1:])[None, :] / V[(tree >= 5568).astype(int), None]
-                ok = uv & (redshift >= 4.5) & (redshift < 8.5)
-                for l, (a, b, c) in enumerate([(4, 5, 6), (5, 6, 7)]):
-                    hist[l] += np.histogram2d(
-                        (M[:, :, a] - M[:, :, b])[ok],
-                        (M[:, :, a] - M[:, :, c])[ok],
-                        bins=[bins, bins],
-                        weights=wt[ok],
-                    )[0]
-    np.savez_compressed(
-        cache,
-        ids=ids,
-        tot=tot,
-        names=names,
-        hist=hist,
-        bins=bins,
-        lf=lf,
-        bright=bright,
-        f444=f444,
-        mbins=mbins,
-        dc=dc,
-        joint=joint,
-        uvedge=uvedge,
-        iredge=iredge,
-        stats=stats,
-    )
-
-
-def progress(root, out, recompute, fits_path):
-    """Reproduce the six-page YSC + EMS test with its own sample and time cuts."""
-    intervals = np.load(root / "intervals.npz")
-    ink = "#172e46"
-    blue = "#2360a0"
-    green = "#007e77"
-    red = "#c75232"
-    gray = "#56687b"
-    mpl.rcParams.update(
-        {
-            "font.size": 10,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.labelcolor": ink,
-            "text.color": ink,
-            "axes.edgecolor": "#a3b2be",
-            "xtick.color": gray,
-            "ytick.color": gray,
-            "legend.frameon": False,
-            "pdf.fonttype": 42,
-            "axes.axisbelow": True,
-        }
-    )
-    with np.load(root / "birth.npz") as f:
-        h, t, m = [f[k] for k in "htm"]
-    inv = pd.read_csv(root / "inventory.csv").set_index("index")
-    ids = list(intervals["ids"])
-    n = len(ids)
-    count = inv.loc[ids].clusters.sum()
-    V = np.array([(35 / 0.6774) ** 3, (75 / 0.6774) ** 3])
-    z = np.linspace(0, 16, 160001)
-    D = cumulative_trapezoid(
-        299792.458 / 67.97 / np.sqrt(0.307 * (1 + z) ** 3 + 0.693), z, initial=0
-    )
-    vol = D**3
-    tau = (
-        2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
-    )
-    time = tau * np.arcsinh(np.sqrt(0.693 / 0.307) / (1 + z) ** 1.5)
-
-    def vv(x):
-        return np.interp(x, time[::-1], vol[::-1])
-
-    def zz(x):
-        return np.interp(x, time[::-1], z[::-1])
-
-    edges = np.arange(4, 12.01, 0.5)
-
-    def average(a, b, w):
-        x, y = vv(b), vv(a)
-        return np.array(
-            [
-                np.dot(np.maximum(0, np.minimum(y, r) - np.maximum(x, l)), w) / (r - l)
-                for l, r in zip(
-                    np.interp(edges, z, vol)[:-1], np.interp(edges, z, vol)[1:]
-                )
-            ]
-        )
-
-    if (
-        len(inv) != 5807
-        or len(ids) != 5807
-        or not (inv.loc[range(5568)].simulation == "TNG50-1-Dark").all()
-        or not (inv.loc[range(5568, 5807)].simulation == "TNG100-1-Dark").all()
-    ):
-        raise ValueError("Progress is specific to the 5807-tree TNG50+100 archive.")
-    cache = root / "phot256.npz"
-    if recompute or fits_path or not cache.exists():
-        bands = root / "bands.npz"
-        if fits_path:
-            bands = out / "bands.npz"
-            progress_bands(fits_path, bands)
-        cache = out / "phot256.npz"
-        recompute_progress(intervals, bands, cache, inv, edges, z, vol, D, V, zz, vv)
-    ph = np.load(cache)
-    ids = list(ph["ids"])
-    n = len(ids)
-    count = inv.loc[ids].clusters.sum()
-    pdf = PdfPages(out / "LRD_progress.pdf")
-
-    def page(name, sub, k):
-        fig = plt.figure(figsize=(11.7, 7.5))
-        fig.text(
-            0.075,
-            0.933,
-            "GC–BH MODEL    /    TNG50 + TNG100    /    b6121ca",
-            color=green,
-            weight="bold",
-            size=10,
-        )
-        fig.text(
-            0.93,
-            0.933,
-            ("IN PROGRESS" if n < 5807 else "COMPLETE") + f"     /     {k:02}",
-            ha="right",
-            color=gray,
-            weight="bold",
-        )
-        fig.text(0.075, 0.854, name, weight="bold", size=21)
-        fig.text(0.075, 0.802, sub, color=gray, size=11)
-        fig.text(
-            0.075,
-            0.035,
-            "Seed 1212     •     z end = 3.99     •     3 Myr luminous lifetime     •     6,000 K     •     no TNG300",
-            color=gray,
-            size=9,
-        )
-        return fig
-
-    def finish(fig, lines):
-        for j, l in enumerate(lines):
-            fig.text(0.075, 0.146 - 0.042 * j, l, size=10, color=ink if not j else gray)
-        pdf.savefig(fig)
-        plt.close(fig)
-
-    fig = page(
-        "How many galaxies host a live EMS?",
-        f"Formation complete for 5,807 trees. Evolution included here for {n:,} trees covering {count:,} of {len(m):,} clusters ({count / len(m):.1%}).",
-        1,
-    )
-    ax = fig.add_axes([0.103, 0.265, 0.83, 0.48])
-    ax.grid(axis="y", alpha=0.25)
-    s = intervals["interval"]
-    tot = ph["tot"]
-    names = list(ph["names"])
-    res = pd.DataFrame(tot.sum(axis=0), columns=names)
-    assert np.allclose(
-        res.hosts,
-        average(s[:, 1], s[:, 2], 1 / V[(intervals["tree"] >= 5568).astype(int)]),
-        atol=1e-12,
-    )
-
-    def stairs(ax, v, **kw):
-        ax.stairs(
-            np.where(np.array(v) > 0, v, np.nan), edges, baseline=None, lw=2.3, **kw
-        )
-
-    for i, (label, c) in enumerate(
-        [("Live EMS hosts", blue), ("Hosts with multiple EMSs", green)]
-    ):
-        stairs(ax, res.iloc[:, i], color=c, label=label)
-    ax.set(
-        xlabel="Redshift",
-        ylabel=r"Comoving density [cMpc$^{-3}$]",
-        yscale="log",
-        xlim=(4, 12),
-        ylim=(1e-7, 0.1),
-    )
-    ax.legend(loc="upper right")
-    finish(
-        fig,
-        [
-            f"TNG50    {sum(i < 5568 for i in ids):,} / 5,568 trees      •      TNG100    {sum(i >= 5568 for i in ids):,} / 239 trees      •      Only the selected descendant masses are included.",
-            "Each host branch counts once at a time. Curves are volume-weighted within each redshift bin. Empty bins are omitted.",
-            "These are host counts before UV, colour and size selection. They include no light from accreting black holes.",
-        ],
-    )
-    fig = page(
-        "No individual product reaches the SMS threshold",
-        f"All {n:,} trees   /   {len(m):,} clusters   /   {(m > 0).sum():,} luminous products   /   {(m >= 10000).sum():,} at or above 10,000 solar masses",
-        2,
-    )
-    a, b = [fig.add_axes([x, 0.292, 0.365, 0.418]) for x in [0.105, 0.57]]
-    for ix, (box, c) in enumerate([("TNG50", blue), ("TNG100", red)]):
-        sel = (h // 1000000 == ix) & (m > 0)
-        a.hist(
-            m[sel],
-            bins=np.geomspace(100, 1e4, 43),
-            histtype="step",
-            color=c,
-            lw=2,
-            label=box,
-        )
-        rate = (
-            np.histogram(zz(t[sel]), bins=edges)[0]
-            / -np.diff(np.interp(edges, z, time))
-            / V[ix]
-        )
-        stairs(b, rate, color=c, label=box)
-    for ax in [a, b]:
-        ax.grid(axis="y", alpha=0.22)
-        ax.set_yscale("log")
-        ax.legend(loc="upper right")
-    a.set(
-        xscale="log",
-        xlabel=r"Birth mass [$M_\odot$]",
-        ylabel="Number per bin",
-        xlim=(100, 11000),
-        ylim=(0.6, 2e6),
-    )
-    b.set(
-        xlabel="Redshift",
-        ylabel=r"Birth rate [cMpc$^{-3}$ Gyr$^{-1}$]",
-        xlim=(4, 12),
-        ylim=(1e-4, 100),
-    )
-    finish(
-        fig,
-        [
-            f"Maximum single mass = {m.max():,.0f} solar masses. Of all luminous products, {np.mean(m[m > 0] < 1000):.1%} fall below the previous 1,000 solar mass threshold.",
-            "Birth rates count individual products. Several products can be luminous in one galaxy during the same 3 Myr interval.",
-            "TNG50 and TNG100 cover different descendant-mass ranges. Each contribution uses its own simulation volume.",
-        ],
-    )
-    obs = pd.read_csv(LRD / "obs.csv")
-    obs = obs[
-        (obs.survey == "Kokorev24") & (obs.type == "UV") & obs.x.between(-21, -19)
-    ]
-    vb = np.interp(edges, z, vol)
-    tab = []
-    for lo in [4.5, 6.5]:
-        j = (edges[:-1] >= lo) & (edges[:-1] < lo + 2)
-        o = obs[obs.zl == lo]
-        item = dict(
-            zlo=lo,
-            zhi=lo + 2,
-            observed=o.phi.sum(),
-            err_low=np.linalg.norm(o.phi - o.low),
-            err_high=np.linalg.norm(o.high - o.phi),
-        )
-        item.update(
-            zip(names, np.average(res.values[j], axis=0, weights=np.diff(vb)[j]))
-        )
-        tab.append(item)
-    df = pd.DataFrame(tab)
-    df.to_csv(out / "comparison.csv", index=False)
-    res.assign(zlo=edges[:-1], zhi=edges[1:]).to_csv(out / "abundance.csv", index=False)
-    fig = page(
-        "Are the red hosts bright enough?",
-        f"{n:,} trees    /    {count / len(m):.1%} of clusters    /    UV comparison over −21.5 ≤ M₁₄₅₀ < −18.5 AB".replace(
-            "M₁₄₅₀", "M(1450 Å)"
-        ),
-        3,
-    )
-    ax = fig.add_axes([0.1, 0.28, 0.49, 0.46])
-    for key, c, label in [
-        ("colour", green, "Colour only, all UV"),
-        ("uv", blue, "UV only"),
-        ("uv_colour", red, "UV + colour"),
-    ]:
-        stairs(ax, res[key], label=label, color=c)
-    ax.errorbar(
-        df.zlo + 1,
-        df.observed,
-        xerr=1,
-        yerr=[df.err_low, df.err_high],
-        fmt="o",
-        capsize=3,
-        color=ink,
-        label="Kokorev et al. 2024",
-    )
-    ax.set(
-        xlabel="Redshift",
-        ylabel=r"Comoving density [cMpc$^{-3}$]",
-        xlim=(4, 9),
-        yscale="log",
-        ylim=(1.0e-10, 0.1),
-    )
-    ax.grid(axis="y", alpha=0.25)
-    ax.legend(loc="lower left", ncol=2, fontsize=8.5)
-
-    def fmt(v):
-        return "0" if v == 0 else f"{v:.2e}"
-
-    for j, (label, key) in enumerate(
-        [
-            ("Redshift", None),
-            ("Observed UV LF", "observed"),
-            ("All hosts", "hosts"),
-            ("Colour only", "colour"),
-            ("UV only", "uv"),
-            ("UV + colour", "uv_colour"),
-            ("UV + colour + flux", "uv_phot"),
-            ("Colour + flux, all UV", "phot"),
-        ]
-    ):
-        for x, txt in zip(
-            [0.62, 0.835, 0.94],
-            [label]
-            + (["4.5–6.5", "6.5–8.5"] if not key else [fmt(v) for v in df[key]]),
-        ):
-            fig.text(
-                x,
-                0.707 - j * 0.055,
-                txt,
-                ha="left" if x == 0.62 else "right",
-                weight="bold" if j in [0, 1, 5] else "normal",
-                color=red if j == 5 else ink,
-                size=9.6,
-            )
-    finish(
-        fig,
-        [
-            "Flux cut uses F444W < 27.7 AB. The observed LF uses 1/Vmax and may still be incomplete. The flux cut is an extra diagnostic.",
-            "Observed points sum three 1 mag bins from Kokorev et al. (2024), Table 2. Errors add in quadrature assuming independent bins.",
-            "The table uses comoving density in inverse cubic cMpc. Zero means no sampled match. The logarithmic plot omits zeros.",
-        ],
-    )
-    fig = page(
-        "What changes when EMS light is included?",
-        f"{n:,} trees    /    Same young clusters with and without the 6,000 K component    /    All UV luminosities",
-        4,
-    )
-    ax = fig.add_axes([0.1, 0.28, 0.47, 0.46])
-    for key, c, label in [
-        ("hosts", ink, "All live hosts"),
-        ("colour", green, "With EMS"),
-        ("ysc_colour", red, "Clusters alone"),
-        ("phot", blue, "With EMS + flux cut"),
-    ]:
-        stairs(ax, res[key], label=label, color=c)
-    ax.set(
-        xlabel="Redshift",
-        ylabel=r"Comoving density [cMpc$^{-3}$]",
-        xlim=(4, 12),
-        yscale="log",
-        ylim=(1e-9, 0.1),
-    )
-    ax.grid(axis="y", alpha=0.24)
-    ax.legend(loc="lower left", fontsize=9)
-    for i, l in enumerate(
-        [
-            "Colour selection • Kokorev et al. (2024)",
-            "Either set A or B, plus F115W − F200W > −0.5",
-            "A     F115W − F150W < 0.8",
-            "       F200W − F277W > 0.7",
-            "       F200W − F356W > 1.0",
-            "B     F150W − F200W < 0.8",
-            "       F277W − F356W > 0.6",
-            "       F277W − F444W > 0.7",
-            f"Bins passing without EMS light    {(res.ysc_colour > 0).sum()} / 16",
-        ]
-    ):
-        fig.text(
-            0.61,
-            0.716 - 0.052 * i,
-            l,
-            weight="bold" if i in [0, 8] else "normal",
-            color=green if i in [0, 8] else ink,
-        )
-    finish(
-        fig,
-        [
-            "BC03 stellar spectra for clusters younger than 3 Myr plus Eddington blackbodies. Each live interval uses 256 midpoint samples.",
-            "Model NIRCam photometry assumes zero flux below rest 1216 Å. Dust, nebular emission, field stars and AGN light are excluded.",
-            "No size, noise or detection completeness model is applied. Gaps can reflect snapshot timing and empty bins.",
-        ],
-    )
-    lf = ph["lf"]
-    mb = ph["mbins"]
-    bright = ph["bright"]
-    f444 = ph["f444"]
-    assert np.allclose(lf[:, 0, 4:7].sum(axis=1), df.uv, atol=1e-14)
-    assert np.allclose(lf[:, 1, 4:7].sum(axis=1), df.uv_colour, atol=1e-14)
-    points = pd.read_csv(LRD / "obs.csv")
-    points = points[
-        (points.survey == "Kokorev24")
-        & (points.type == "UV")
-        & points.x.between(-21, -17)
-    ]
-    fig = page(
-        "Where do the colour-selected hosts fall in UV?",
-        f"{n:,} trees    /    Shaded region marks the UV range used on page 3    /    One magnitude per bin",
-        5,
-    )
-    lf_rows = []
-    for j, lo in enumerate([4.5, 6.5]):
-        ax = fig.add_axes([0.104 + 0.444 * j, 0.29, 0.375, 0.416])
-        ax.set_title(f"{lo} < z < {lo + 2}", color=ink, fontsize=12, weight="bold")
-        ax.axvspan(-21.5, -18.5, color=blue, alpha=0.075)
-        for k, c, label in [
-            (0, "#7793B6", "All hosts"),
-            (1, "#006754", "Colour selected"),
-        ]:
-            ax.stairs(
-                np.where(lf[j, k] > 0, lf[j, k], np.nan),
-                mb,
-                color=c,
-                label=label,
-                lw=2,
-                baseline=None,
-            )
-        o = points[points.zl == lo]
-        ax.errorbar(
-            o.x,
-            o.phi,
-            xerr=0.5,
-            yerr=[o.phi - o.low, o.high - o.phi],
-            fmt="o",
-            color=red,
-            label="Kokorev et al.",
-            ms=4,
-            capsize=2,
-        )
-        ax.set(
-            xlabel="M(1450 Å)  [AB]", yscale="log", xlim=(-22, -10), ylim=(1e-10, 0.1)
-        )
-        if not j:
-            ax.set_ylabel(r"$\Phi$ [cMpc$^{-3}$ mag$^{-1}$]")
-        ax.grid(axis="y", alpha=0.22)
-        ax.legend(fontsize=8, loc="lower right")
-        lf_rows.extend(
-            [
-                dict(zlo=lo, zhi=lo + 2, M1450=x + 0.5, hosts=u, colour=v, phot=w)
-                for x, u, v, w in zip(mb, *lf[j])
-            ]
-        )
-    pd.DataFrame(lf_rows).to_csv(out / "luminosity.csv", index=False)
-    finish(
-        fig,
-        [
-            f"Brightest colour-selected M(1450 Å) in the two bins, respectively    {bright[0, 1]:.2f} and {bright[1, 1]:.2f} AB. The comparison starts at −18.5 AB.",
-            f"Brightest colour-selected F444W    {f444[0, 1]:.2f} and {f444[1, 1]:.2f} AB. The survey cut is 27.7 AB. Extrema can come from different objects.",
-            "Model UV light includes only young clusters and their live EMSs. A full galaxy could be brighter and could have different colours.",
-        ],
-    )
-    joint = ph["joint"]
-    uvedge = ph["uvedge"]
-    iredge = ph["iredge"]
-    stats = ph["stats"]
-    means = stats[:, :, 1:] / stats[:, :, :1]
-    pd.DataFrame(
-        [
-            dict(
-                zlo=4.5 + 2 * j,
-                zhi=6.5 + 2 * j,
-                sample=k,
-                density=stats[j, l, 0],
-                ems_fraction_5100=a,
-                mass_fraction=b,
-                mean_ems_mass=c,
-                mean_cluster_mass=d,
-            )
-            for j in range(2)
-            for l, (k, (a, b, c, d)) in enumerate(
-                zip(["all", "colour", "uv"], means[j])
-            )
-        ]
-    ).to_csv(out / "fractions.csv", index=False)
-    fig = page(
-        "Do bright and red hosts overlap?",
-        f"{n:,} trees    /    Each square spans 0.25 mag on both axes    /    Shading marks the joint UV and F444W window",
-        6,
-    )
-    for j, lo in enumerate([4.5, 6.5]):
-        ax = fig.add_axes([0.104 + 0.444 * j, 0.292, 0.375, 0.417])
-        ax.set_title(f"{lo} < z < {lo + 2}", color=ink, fontsize=12, weight="bold")
-        ax.add_patch(
-            mpl.patches.Rectangle((-21.5, 22), 3, 5.7, facecolor=red, alpha=0.13)
-        )
-        for k, c, label in [
-            (0, "#7793B6", "All hosts"),
-            (1, "#006754", "Colour selected"),
-        ]:
-            x, y = np.where(joint[j, k] > 0)
-            ax.scatter(
-                uvedge[x] + 0.125,
-                iredge[y] + 0.125,
-                s=11,
-                marker="s",
-                linewidths=0,
-                color=c,
-                label=label,
-            )
-        ax.axhline(27.7, ls="--", lw=1.1, color=red)
-        ax.set(xlabel="M(1450 Å)  [AB]", xlim=(-24, -10), ylim=(36, 22))
-        if not j:
-            ax.set_ylabel("Apparent F444W  [AB]")
-        ax.grid(alpha=0.18)
-        ax.legend(fontsize=8, loc="upper right")
-    finish(
-        fig,
-        [
-            "Squares show occupied bins, irrespective of density. Green overlays blue. Selection is performed on individual samples before binning.",
-            f"Mean EMS share of rest 5100 Å light among colour-selected hosts, low to high z    {means[0, 1, 0]:.1%} and {means[1, 1, 0]:.1%}.",
-            f"For hosts in the UV comparison window the corresponding shares are {means[0, 2, 0]:.1%} and {means[1, 2, 0]:.1%}. Means are weighted by host abundance.",
-        ],
-    )
-
-    pdf.close()
-    intervals.close()
-    ph.close()
-
-
-def population_nodes(root, archive, tree_zip, destination):
-    """Reduce the archived formation outputs to distinct host epochs and causal links."""
-    from zipfile import ZipFile
-    from functools import lru_cache
-
-    inv = pd.read_csv(root / "inventory.csv").set_index("halo")
-    frames = []
-    with np.load(root / "bands.npz") as bands:
-        feh = bands["feh"]
-    for group in sorted(inv.group.unique()):
-        folder = (
-            archive / ("formed" if group < 4600 else "master/formed") / f"{group:04}"
-        )
-        b = pd.read_csv(folder / "sms_birth.csv", float_precision="round_trip")
-        a = np.loadtxt(
-            folder / "all_2.2.txt", usecols=[0, 2, 4], dtype="i8,i8,f8", ndmin=1
-        )
-        assert np.array_equal(a["f0"], b.HaloIdZ0) and np.array_equal(
-            a["f1"], b.BirthSubhaloId
-        )
-        b["target"] = 10 ** a["f2"]
-        b["tree"] = b.HaloIdZ0.map(inv["index"])
-        b["gc"] = b.OrdinaryBirthMassMsun
-        b["ems"] = b.CollisionProductBirthMsun
-        b["metal"] = b.gc * b.BirthFeH
-        y = np.interp(b.BirthFeH, feh, np.arange(7))
-        for i in range(7):
-            b[f"m{i}"] = b.gc * np.maximum(0, 1 - abs(y - i))
-        cols = ["gc", "ems", "metal"] + [f"m{i}" for i in range(7)]
-        frames.append(
-            b.groupby(["tree", "BirthTimeGyr", "BranchId"], as_index=False).agg(
-                dict.fromkeys(cols, "sum")
-                | {"target": "first", "BirthSubhaloId": "first"}
-            )
-        )
-    d = pd.concat(frames, ignore_index=True)
-    assert np.isclose(d.gc.sum(), np.load(root / "birth.npz")["g"].sum())
-    times = np.unique(d.BirthTimeGyr)
-    d["epoch"] = np.searchsorted(times, d.BirthTimeGyr)
-
-    @lru_cache(None)
-    def clock(z):
-        return Redshift2CosmicAge(z)
-
-    links = []
-    starts = []
-    routed = []
-    offset = 0
-    with ZipFile(tree_zip) as f:
-        paths = {
-            int(p.split("_")[-1][:-4]): p
-            for p in f.namelist()
-            if p.endswith(".dat") and "fixed_trees/tng" in p and "tng300" not in p
-        }
-        for tree, g in d.groupby("tree", sort=False):
-            with f.open(paths[tree]) as inp:
-                rows = np.loadtxt(
-                    inp,
-                    skiprows=1,
-                    usecols=(0, 2, 3, 4, 5),
-                    dtype="f8,i8,i8,i8,f8",
-                    ndmin=1,
-                )
-            mp = int(rows["f2"][rows["f0"].argmax()])
-            owner = {}
-            start = {}
-            terminal = {}
-            for _, s, b, desc, z in rows.tolist():
-                owner[int(s)] = int(b)
-                start.setdefault(int(b), clock(z))
-                terminal[int(b)] = (int(desc), clock(z))
-            byid = {int(s): (int(b), clock(z)) for _, s, b, _, z in rows.tolist()}
-            transfers = {
-                b: byid.get(desc, (mp, t))
-                for b, (desc, t) in terminal.items()
-                if b != mp
-            }
-
-            def route(b, t):
-                for _ in range(100):
-                    if b not in transfers or transfers[b][1] > t + 1.0e-9:
-                        return b
-                    b = transfers[b][0]
-                raise ValueError("Branch transfer cycle")
-
-            nodes = {}
-            for b, k, s in zip(g.BranchId, g.epoch, g.BirthSubhaloId):
-                assert owner[s] == b and abs(byid[s][1] - times[k]) < 1e-8, (
-                    tree,
-                    s,
-                    b,
-                    k,
-                )
-                h = route(b, times[k])
-                routed.append(h)
-                nodes.setdefault((k, h), offset + len(nodes))
-            previous = {}
-            for k, h in nodes:
-                starts.append(previous.get(h, start[h]))
-                previous[h] = times[k]
-                links.append(
-                    next(
-                        (
-                            nodes[j, r]
-                            for j in range(k + 1, len(times))
-                            if (j, (r := route(h, times[j]))) in nodes
-                        ),
-                        -1,
-                    )
-                )
-            offset += len(nodes)
-    d["host"] = routed
-    d.loc[d.host != d.BranchId, "target"] = 0
-    n = d.groupby(["tree", "epoch", "host"], as_index=False, sort=False).agg(
-        dict.fromkeys(cols, "sum") | {"target": "max"}
-    )
-    assert len(n) == offset
-    with np.load(root / "intervals.npz") as a:
-        keys = pd.MultiIndex.from_arrays(
-            [
-                a["tree"],
-                np.searchsorted(times, a["interval"][:, 0] - 1e-10),
-                a["branch"],
-            ]
-        )
-        match = n.set_index(["tree", "epoch", "host"]).index.get_indexer(keys)
-        assert min(match) >= 0, (sum(match < 0), keys[match < 0][:4])
-        print(
-            "Matched",
-            len(match),
-            "mass mismatches",
-            sum(~np.isclose(n.gc.values[match], a["interval"][:, 6])),
-            flush=True,
-        )
-        mismatch = ~np.isclose(n.gc.values[match], a["interval"][:, 6])
-        print(
-            n.iloc[match[mismatch]][["tree", "epoch", "host", "gc"]],
-            a["interval"][mismatch],
-        )
-        # One satellite reaches the nucleus at birth. Its two archived live
-        # intervals omit this coeval cohort. Keep their measured baseline,
-        # and carry its ordinary stars forward for subsequent epochs.
-        if mismatch.any() and not (
-            np.all(n.tree.values[match[mismatch]] == 13)
-            and np.all(n.host.values[match[mismatch]] == 187918028)
-            and np.allclose(
-                n.gc.values[match[mismatch]] - a["interval"][mismatch, 6],
-                100927.67371587,
-            )
-        ):
-            raise ValueError("Check coeval membership")
-    np.savez_compressed(
-        destination,
-        times=times,
-        link=links,
-        start=starts,
-        match=match,
-        mass=n[[f"m{i}" for i in range(7)]].values,
-        **{
-            c: n[c].values
-            for c in ("tree", "epoch", "host", "target", "gc", "ems", "metal")
-        },
-    )
-
-
 def population_light(n, grid, anchors):
     """Propagate each birth cohort once to each later active descendant.
 
@@ -4968,18 +2208,14 @@ def population_light(n, grid, anchors):
         z = CosmicAge2Redshift(times[k] + delay)
         q = np.interp(z, zs, np.arange(len(zs)))
         i = min(int(q), len(zs) - 2)
-        ssp = ((1 - q + i) * grid["ssp"][i] + (q - i) * grid["ssp"][i + 1]).transpose(
-            1, 0, 2
-        )
+        ssp = ((1 - q + i) * grid["ssp"][i] + (q - i) * grid["ssp"][i + 1]).transpose(1, 0, 2)
         spectra = np.concatenate([grid["living"][:, :, None], ssp], axis=2)
         sample = interp1d(np.log(age), spectra, axis=0)
 
         def at(t):
             return sample(np.log(np.clip(t, age[0], age[-1])))
 
-        integral = interp1d(
-            mesh, cumulative_trapezoid(at(mesh), mesh, axis=0, initial=0), axis=0
-        )
+        integral = interp1d(mesh, cumulative_trapezoid(at(mesh), mesh, axis=0, initial=0), axis=0)
         lo, hi = np.maximum(times[k] + delay - origins, 0).T
         single = at(lo)
         avg = np.divide(
@@ -5014,9 +2250,7 @@ def population_light(n, grid, anchors):
         residual = np.maximum(n["target"][now] - locked - prev, 0)
         survival = np.einsum("ij,ij->i", mix[now], field[otype[now], :, 0])
         mf[now] = mix[now] * (residual / survival)[:, None]
-        budget[now] = np.column_stack(
-            [locked, prev, residual, mf[now].sum(axis=1), old]
-        )
+        budget[now] = np.column_stack([locked, prev, residual, mf[now].sum(axis=1), old])
         for j, dt in enumerate(anchors):
             if dt:
                 gc, field = library(k, dt)
@@ -5026,232 +2260,6 @@ def population_light(n, grid, anchors):
     assert np.all(dest < 0)
     assert np.all(budget[budget[:, 0] >= n["target"], 2] == 0)
     return light[n["match"]], budget
-
-
-def population_photometry(intervals, data, variant, light, anchors, flags, ns=256):
-    V = np.array([(35 / 0.6774) ** 3, (75 / 0.6774) ** 3])
-    z = np.linspace(0, 16, 160001)
-    D = cumulative_trapezoid(
-        299792.458 / 67.97 / np.sqrt(0.307 * (1 + z) ** 3 + 0.693), z, initial=0
-    )
-    vol = D**3
-    tau = (
-        2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
-    )
-    time = tau * np.arcsinh(np.sqrt(0.693 / 0.307) / (1 + z) ** 1.5)
-
-    def vv(x):
-        return np.interp(x, time[::-1], vol[::-1])
-
-    def zz(x):
-        return np.interp(x, time[::-1], z[::-1])
-
-    edges = np.arange(4, 12.01, 0.5)
-
-    s, host, stars = [intervals[k] for k in ("interval", "tree", "stars")]
-    age, feh, zs, ssp, bb = [data[x] for x in ["age", "feh", "zs", "ssp", "bb"]]
-    ssp = ssp.transpose(0, 2, 1, 3)
-
-    def interp(x, g):
-        y = np.interp(x, g, np.arange(len(g)))
-        i = np.minimum(y.astype(int), len(g) - 2)
-        return i, y - i
-
-    j, y = interp(stars[:, 0], feh)
-    idx = np.repeat(np.arange(len(s)), s[:, 5].astype(int))
-    mass = np.zeros((len(s), 7))
-    np.add.at(mass, (idx, j), stars[:, 1] * (1 - y))
-    np.add.at(mass, (idx, j + 1), stars[:, 1] * y)
-    assert np.allclose(mass.sum(axis=1), s[:, 6])
-    times, ix = np.unique(s[:, :3], axis=0, return_inverse=True)
-    ix = ix.ravel()
-    order = np.argsort(ix)
-    ind = np.searchsorted(ix[order], np.arange(len(times) + 1))
-
-    names = "hosts uv faint colour uv_colour F444 phot uv_phot faint_colour faint_phot ems5100 mean_dUV mean_d5100 mean_d444 no_new over_gc no_target field_light old_light over_total joint_off joint_both joint_f5100 joint_e5100 joint_nonew joint_over joint_lowz joint_fieldUV joint_field444".split()
-    tot = np.zeros((len(edges) - 1, len(names)))
-    vb = np.interp(edges, z, vol)
-    mbins = np.arange(-26.5, -9.49, 1.0)
-    lf = np.zeros((2, 3, 3, len(mbins) - 1))
-    contributions = np.zeros((2, 5807))
-    optical = np.zeros((3, len(mbins) - 1))
-    magrange = np.interp([4.5, 4.9], z, vol)
-    bright = np.full((2, 3, 3), np.inf)
-    for key, (birth, start, end) in enumerate(times):
-        if zz(end) > 12 or zz(start) < 4:
-            continue
-        te = np.linspace(start, end, ns + 1)
-        tm = (te[:-1] + te[1:]) / 2
-        redshift = zz(tm)
-        v = vv(te)
-        ia, fa = interp(np.log10(tm - birth), np.log10(age))
-        iz, fz = interp(redshift, zs)
-        spectrum = 0
-        ems = 0
-        for u, q in enumerate([1 - fz, fz]):
-            ems = ems + bb[iz + u] * q[:, None]
-            for l, p in enumerate([1 - fa, fa]):
-                spectrum = spectrum + ssp[iz + u, ia + l] * (q * p)[:, None, None]
-        dm = (
-            25
-            + 5 * np.log10(np.interp(redshift, z, D) * (1 + redshift))
-            - 2.5 * np.log10(1 + redshift)
-        )
-        weights = np.maximum(
-            0, np.minimum(v[:-1, None], vb[1:]) - np.maximum(v[1:, None], vb[:-1])
-        ) / np.diff(vb)
-        valid = np.flatnonzero(weights.sum(axis=0))
-
-        def colours(M):
-            a, b, c, d, e, f = [M[:, :, i] for i in range(2, 8)]
-            ok = a - c > -0.5
-            return ok & (a - b < 0.8) & (c - d > 0.7) & (c - e > 1), ok & (
-                b - c < 0.8
-            ) & (d - e > 0.6) & (d - f > 0.7)
-
-        for k in range(ind[key], ind[key + 1], 512):
-            rows = order[k : min(k + 512, ind[key + 1])]
-            tree = host[rows]
-            L = (mass[rows] @ spectrum.transpose(1, 0, 2).reshape(7, -1)).reshape(
-                len(rows), ns, 8
-            )
-
-            em = s[rows, 3, None, None] * ems
-            L += em
-
-            before = L.copy()
-            if variant:
-                ia2, fa2 = interp(tm - birth, anchors)
-                extra = light[rows, :variant].sum(axis=1)
-                L += (
-                    extra[:, ia2] * (1 - fa2)[None, :, None]
-                    + extra[:, ia2 + 1] * fa2[None, :, None]
-                )
-            delta = 2.5 * np.log10(L[:, :, [0, 1, 7]] / before[:, :, [0, 1, 7]])
-            M = -2.5 * np.log10(np.maximum(L, 1.0e-60))
-            uv = (M[:, :, 0] >= -21.5) & (M[:, :, 0] < -18.5)
-            faint = (M[:, :, 0] >= -21.5) & (M[:, :, 0] < -16.5)
-            r1, r2 = colours(M)
-            col = r1 | r2
-            det = M[:, :, 7] + dm < 27.7
-
-            one = np.ones_like(uv)
-            cuts = [
-                one,
-                uv,
-                faint,
-                col,
-                uv & col,
-                det,
-                det & col,
-                uv & det & col,
-                faint & col,
-                faint & det & col,
-                em[:, :, 1] / L[:, :, 1],
-                *delta.transpose(2, 0, 1),
-            ]
-            cuts.extend(one * v[rows, None] for v in flags)
-            joint = uv & det & col
-            off = -2.5 * np.log10(np.maximum(L - em, 1.0e-60))
-            off_joint = (
-                (off[:, :, 0] >= -21.5)
-                & (off[:, :, 0] < -18.5)
-                & (off[:, :, 7] + dm < 27.7)
-                & np.logical_or(*colours(off))
-            )
-            fs = np.zeros_like(uv, dtype=float)
-
-            def field_fraction(j):
-                if variant < 2:
-                    return fs
-                arr = light[rows, 1, :, j]
-                return (arr[:, ia2] * (1 - fa2) + arr[:, ia2 + 1] * fa2) / L[:, :, j]
-
-            cuts.extend(
-                [
-                    off_joint,
-                    joint & off_joint,
-                    joint * field_fraction(1),
-                    joint * em[:, :, 1] / L[:, :, 1],
-                    joint & flags[0, rows, None],
-                    joint & flags[5, rows, None],
-                    joint & r1,
-                    joint * field_fraction(0),
-                    joint * field_fraction(7),
-                ]
-            )
-            box = 1 / V[(tree >= 5568).astype(int)]
-            for b in valid:
-                tot[b] += np.array([box @ (c @ weights[:, b]) for c in cuts])
-            values = [M[:, :, 0], M[:, :, 1], M[:, :, 7] + dm]
-            if 1 in valid:
-                dv = (
-                    np.maximum(
-                        0,
-                        np.minimum(v[:-1], magrange[1])
-                        - np.maximum(v[1:], magrange[0]),
-                    )
-                    / np.diff(magrange)[0]
-                )
-                for h, mask in enumerate([one, col, col & det]):
-                    optical[h] += np.bincount(
-                        np.clip(
-                            np.floor(M[:, :, 1] - mbins[0]).astype(int) + 1,
-                            0,
-                            len(mbins),
-                        ).ravel(),
-                        weights=(mask * dv * box[:, None]).ravel(),
-                        minlength=len(mbins) + 1,
-                    )[1:-1]
-            for r, ii in enumerate([1, 5]):
-                if not np.any((valid >= ii) & (valid < ii + 4)):
-                    continue
-                dv = np.maximum(
-                    0, np.minimum(v[:-1], vb[ii + 4]) - np.maximum(v[1:], vb[ii])
-                ) / (vb[ii + 4] - vb[ii])
-                wt = dv[None, :] * box[:, None]
-                np.add.at(contributions[r], tree, box * (joint @ dv))
-                for h, mask in enumerate([one, col, col & det]):
-                    use = mask & (dv > 0)
-                    if not use.any():
-                        continue
-                    for l, x in enumerate(values):
-                        xx = x[use]
-                        bright[r, h, l] = min(bright[r, h, l], xx.min())
-                        bins = mbins if l < 2 else mbins + 48
-                        lf[r, h, l] += np.bincount(
-                            np.clip(
-                                np.floor(xx - bins[0]).astype(int) + 1, 0, len(bins)
-                            ),
-                            weights=wt[use],
-                            minlength=len(bins) + 1,
-                        )[1:-1]
-    return dict(
-        contributions=contributions,
-        optical=optical,
-        names=names,
-        tot=tot,
-        lf=lf,
-        bright=bright,
-        mbins=mbins,
-        edges=edges,
-        vb=vb,
-    )
-
-
-def population_flags(n, b, light):
-    idx = n["match"]
-    target = n["target"][idx]
-    return np.array(
-        [
-            b[idx, 2] == 0,
-            (target > 0) & (b[idx, 0] > target),
-            target == 0,
-            light[:, 1, 0, 1] > 0,
-            light[:, 0, 0, 1] > 0,
-            (target > 0) & (b[idx, 0] + b[idx, 1] > target),
-        ]
-    )
 
 
 def mask_field(n, b, l, cap=False):
@@ -5266,490 +2274,536 @@ def mask_field(n, b, l, cap=False):
         l[remaining <= 0, 1] = 0
 
 
-def populations(args):
-    """Replay tables or recompute all variants from the identical interval sample."""
-    root = args.input_dir or Path(".")
-    out = args.plot_dir or Path("_plots_Kong+2027b/populations")
-    out.mkdir(exist_ok=True, parents=True)
-    if args.recompute or args.ssp_fits or args.tree_dir or not all((root/f"pop5000_{v}.npz").exists() for v in [1,2,3]):
-        nodes = root / "nodes.npz"
-        if args.tree_dir:
-            if not args.events:
-                raise ValueError(
-                    "Pass --events ARCHIVE_ROOT with --tree-dir FIXED_TREE_ZIP"
-                )
-            nodes = out / "nodes.npz"
-            population_nodes(root, args.events, args.tree_dir, nodes)
-        grid = root / "extended.npz"
-        if args.ssp_fits:
-            grid = out / "extended.npz"
-            progress_bands(args.ssp_fits, grid, extended=True)
-        n = dict(np.load(nodes))
-        data = dict(np.load(grid))
-        temps, spectra, _ = temperature_grid(root, data, out)
-        data["bb"] = spectra[:,list(temps).index(5000)]
-        intervals = dict(np.load(root / "intervals.npz"))
-        anchors = np.linspace(0, 0.003, 7)
-        light, budget = population_light(n, data, anchors)
-        np.savez_compressed(out / "budget.npz", budget=budget)
-        mask_field(n, budget, light)
-        flags = population_flags(n, budget, light)
-        for v in [1,2,3]:
-            if v == 3:
-                mask_field(n, budget, light, True)
-            result = population_photometry(intervals, data, v, light, anchors, flags)
-            np.savez_compressed(out / f"pop5000_{v}.npz", **result)
-            print("Integrated variant", v, flush=True)
-        root = out
-    population_pages([dict(np.load(root / f"pop5000_{i}.npz")) for i in (1,3,2)], out)
-    print("Population plots and tables:", out.resolve())
-
-
-def population_pages(results, out):
-
-    obs = pd.read_csv(LRD / "obs.csv")
-    tags = ["clusters", "field_capped", "field_uncapped"]
-    names = [
-        "clusters + EMS",
-        "clusters + EMS + field (capped)",
-        "Inherited field uncapped",
-    ]
-    colors = ["#007c80", "#cc5224", "#8556a3"]
-    markers = ["s", "^", "D"]
-    bins = results[0]["mbins"][:-1] + 0.5
-    edges = results[0]["edges"]
-    zmid = edges[:-1] + 0.25
-    dz = np.diff(results[0]["vb"])
-    summary = []
-    lfs = []
-    contrib = []
-    for v, r in enumerate(results):
-        for k, m in [(i, 1) for i in range(len(zmid))] + [(1, 4), (5, 4)]:
-            w = np.average(r["tot"][k : k + m], axis=0, weights=dz[k : k + m])
-            w[10:20] /= w[0] if w[0] else np.nan
-            w[21:] /= w[7] if w[7] else np.nan
-            row = dict(
-                model=tags[v],
-                zlo=edges[k],
-                zhi=edges[k + m],
-                **dict(zip(r["names"], w)),
-            )
-            if m == 4:
-                ix = (k - 1) // 4
-                j = r["contributions"][ix]
-                np.testing.assert_allclose(j.sum(), w[7], atol=1e-16)
-                row.update(
-                    trees=(j > 0).sum(),
-                    effective_trees=j.sum() ** 2 / (j @ j) if j.sum() else 0,
-                    brightest_colour_UV=r["bright"][ix, 1, 0],
-                    brightest_colour_F444=r["bright"][ix, 1, 2],
-                )
-                for tree in np.flatnonzero(j):
-                    contrib.append([tags[v], edges[k], tree, j[tree]])
-            summary.append(row)
-        for sel, kind in enumerate(["all", "colour", "colour_F444"]):
-            for x, arr, lo, hi in [
-                ("M1450", r["lf"][0, sel, 0], 4.5, 6.5),
-                ("M1450", r["lf"][1, sel, 0], 6.5, 8.5),
-                ("M5100", r["optical"][sel], 4.5, 4.9),
-            ]:
-                lfs.extend([tags[v], lo, hi, kind, x, a, b] for a, b in zip(bins, arr))
-    table = pd.DataFrame(summary)
-    table.to_csv(out / "populations.csv", index=False)
-    pd.DataFrame(lfs, columns="model zlo zhi selection band M_AB phi".split()).to_csv(
-        out / "lf.csv", index=False
-    )
-    pd.DataFrame(contrib, columns="model zlo tree n".split()).to_csv(
-        out / "joint_trees.csv", index=False
-    )
-    wide = table[table.zhi - table.zlo == 2].reset_index(drop=True)
-    skinny = table[table.zhi - table.zlo == 0.5]
-    groups = ["4.5 < z < 6.5", "6.5 < z < 8.5"]
-    ink = "#162e46"
-    mpl.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 10,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.edgecolor": "#aebfc9",
-            "axes.labelcolor": ink,
-            "text.color": ink,
-            "xtick.color": ink,
-            "ytick.color": ink,
-            "legend.frameon": False,
-            "axes.axisbelow": True,
-            "pdf.fonttype": 42,
-        }
-    )
-
-    def page(title, subtitle, rows=2, cols=2, h=7.3):
-        fig, ax = plt.subplots(rows, cols, figsize=(11.6, h), squeeze=False)
-        fig.subplots_adjust(
-            left=0.085,
-            right=0.974,
-            top=1 - 1.52 / h,
-            bottom=0.75 / h,
-            hspace=0.42,
-            wspace=0.25,
-        )
-        fig.text(0.045, 1 - 0.38 / h, title, fontsize=19, weight="bold")
-        fig.text(0.045, 1 - 0.69 / h, subtitle, fontsize=10.5, color="#455f75")
-        for a in ax.flat:
-            a.grid(axis="y", color="#e1e8ec", lw=0.8)
-        return fig, ax
-
-    def legend(fig, count=3, extra=()):
-        handles = [
-            Line2D(
-                [], [], color=colors[i], marker=markers[i], ms=5, lw=2, label=names[i]
-            )
-            for i in range(count)
-        ] + list(extra)
-        fig.legend(
-            handles=handles,
-            loc="upper left",
-            bbox_to_anchor=(0.04, 1 - 0.8 / fig.get_figheight()),
-            ncol=len(handles),
-            fontsize=9.5,
-        )
-
-    def finish(fig, key, note):
-        fig.text(0.045, 0.025, note, fontsize=9, color="#425970")
-        pdf.savefig(fig)
-        fig.savefig(out / f"{key}.png", dpi=160)
-        plt.close(fig)
-
-    with PdfPages(out / "LRD_populations.pdf") as pdf:
-        fig, ax = page(
-            "Which hosts pass the LRD cuts?",
-            "EMS temperature 5000 K. The first three cuts are independent. The last requires all three.",
-            1,
-            2,
-            5.65,
-        )
-        legend(
-            fig,
-            2,
-            [
-                Line2D(
-                    [], [], marker="D", color=ink, ls="", label="Kokorev et al. (2024)"
-                )
-            ],
-        )
-        x = np.arange(4)
-        for k, a in enumerate(ax[0]):
-            a.set_title(groups[k], loc="left", weight="bold")
-            a.set_yscale("symlog", linthresh=0.3, linscale=0.52)
-            a.set_ylim(-0.035, 2800)
-            a.set_yticks(
-                [0, 0.3, 1, 3, 10, 30, 100, 300, 1000],
-                ["0", "0.3", "1", "3", "10", "30", "100", "300", "1000"],
-            )
-            for i in range(2):
-                row = wide.iloc[2 * i + k]
-                y = row[["uv", "colour", "F444", "uv_phot"]].to_numpy(float) * 1e6
-                pos = x + (i - .5) * 0.19
-                a.vlines(pos, 0, y, color=colors[i], lw=3, alpha=0.64)
-                a.scatter(pos, y, color=colors[i], marker=markers[i], s=43, zorder=3)
-                a.annotate(
-                    f"{y[-1]:.2f}" if y[-1] else "0",
-                    (pos[-1], y[-1]),
-                    xytext=(0, 8),
-                    textcoords="offset points",
-                    ha="center",
-                    color=colors[i],
-                    weight="bold",
-                )
-            sample = obs[
-                (obs.survey == "Kokorev24")
-                & (obs.type == "UV")
-                & (obs.zl == 4.5 + k * 2)
-                & obs.x.between(-21, -19)
-            ]
-            val = sample.phi.sum() * 1e6
-            err = (
-                np.array(
-                    [
-                        np.linalg.norm(sample.phi - sample.low),
-                        np.linalg.norm(sample.high - sample.phi),
-                    ]
-                )[:, None]
-                * 1e6
-            )
-            a.errorbar(3, val, yerr=err, fmt="D", ms=6, color=ink, capsize=4)
-            a.annotate(
-                f"{val:.1f}",
-                (3, val),
-                xytext=(10, 3),
-                textcoords="offset points",
-                weight="bold",
-            )
-            a.set_xlim(-0.45, 3.58)
-            a.set_xticks(x, ["UV range", "Colours", "F444W", "Joint"])
-        ax[0, 0].set_ylabel(r"$n$  ($10^{-6}$ cMpc$^{-3}$)")
-        finish(
-            fig,
-            "selection",
-            "UV range  −21.5 ≤ M₁₄₅₀ < −18.5     /     F444W < 27.7 AB     /     Observed UV LF summed over three bins. Linear scale below 0.3.",
-        )
-        fig, ax = page(
-            "Luminosity functions before and after selection",
-            "Top row includes every live EMS host. Bottom row applies the NIRCam colour cuts and F444W < 27.7, with no UV cut.",
-            2,
-            3,
-            7.6,
-        )
-        legend(
-            fig,
-            2,
-            [Line2D([], [], color=ink, marker="o", ls="", label="Observed LRDs")],
-        )
-        for k in range(3):
-            ob = obs[
-                (obs.survey == ("Ma25" if k == 2 else "Kokorev24"))
-                & (obs.type == ("opt" if k == 2 else "UV"))
-                & (obs.zl == (6.5 if k == 1 else 4.5))
-            ]
-            for j, a in enumerate(ax[:, k]):
-                a.set_title(
-                    (groups + ["4.5 < z < 4.9"])[k]
-                    + ("   /   selected" if j else "   /   all"),
-                    fontsize=10,
-                    loc="left",
-                    weight="bold",
-                )
-                for i, r in enumerate(results[:2]):
-                    y = (r["lf"][k, j * 2, 0] if k < 2 else r["optical"][j * 2]) * 1e6
-                    a.plot(
-                        bins,
-                        np.where(y > 0, y, np.nan),
-                        marker=markers[i],
-                        color=colors[i],
-                        ls=["--", "-", "-"][i],
-                        lw=1.7,
-                        ms=4,
-                    )
-                if j:
-                    for u in ob.itertuples():
-                        if u.limit == "upper":
-                            a.scatter(u.x, u.phi * 1e6, marker="v", color=ink, s=24)
-                        else:
-                            a.errorbar(
-                                u.x,
-                                u.phi * 1e6,
-                                yerr=np.array([[u.phi - u.low], [u.high - u.phi]])
-                                * 1e6,
-                                fmt="o",
-                                color=ink,
-                                ms=4,
-                                capsize=2,
-                            )
-                    a.set_xlabel(r"$M_{1450}$ (AB)" if k < 2 else r"$M_{5100}$ (AB)")
-                a.set_yscale("log")
-                a.set_ylim(0.001, 300 if j else 4000)
-                a.set_xlim((-25.4, -16.4) if k == 2 else (-26.5, -13.5))
-                if not k:
-                    a.set_ylabel(r"$\Phi$  ($10^{-6}$ cMpc$^{-3}$ mag$^{-1}$)")
-        finish(
-            fig,
-            "lf",
-            "UV data from Kokorev et al. (2024), optical from Ma et al. (2025). Triangles pointing down mark upper limits. Zero bins are omitted.",
-        )
-        fig, ax = page(
-            "Abundance across redshift",
-            "Each point averages a redshift interval of width 0.5. Lower panels include an extra test without a cap on inherited field light.",
-        )
-        legend(fig, 3)
-        for j, (a, col, title) in enumerate(
-            zip(
-                ax.flat,
-                ["uv", "F444", "phot", "uv_phot"],
-                [
-                    "UV range only",
-                    "F444W < 27.7 only",
-                    "Colours + F444W",
-                    "Colours + F444W + UV range",
-                ],
-            )
-        ):
-            for i, tag in enumerate(tags[: 2 if j < 2 else 3]):
-                values = skinny[skinny.model == tag][col].values * 1e6
-                values[results[0]["tot"][:, 0] == 0] = np.nan
-                a.plot(
-                    zmid,
-                    values,
-                    color=colors[i],
-                    marker=markers[i],
-                    ms=4,
-                    lw=1.8,
-                    ls=["--", "-", ":"][i],
-                )
-            a.set_title(title, loc="left", weight="bold", fontsize=11)
-            a.set_xlabel("Redshift")
-            a.set_xlim(4, 12)
-            if not j % 2:
-                a.set_ylabel(r"$n$  ($10^{-6}$ cMpc$^{-3}$)")
-            if j < 2:
-                a.set_yscale("symlog", linthresh=0.1)
-                a.set_ylim(-0.006, 500)
-                a.set_yticks([0, 0.1, 1, 10, 100], ["0", "0.1", "1", "10", "100"])
-            else:
-                a.set_ylim(bottom=-0.17)
-        finish(
-            fig,
-            "redshift",
-            "EMS temperature 5000 K. Gaps indicate bins without EMS sampling.",
-        )
-        fig, ax = page(
-            "What supplies the selected light?",
-            "The field contribution is limited by the mass left after counting all cluster-born stars. Percentages are weighted by time and volume.",
-        )
-        a = ax[0, 0]
-        x = np.arange(2)
-        for i in range(2):
-            a.bar(
-                x + (i - .5) * 0.23,
-                wide.iloc[2 * i : 2 * i + 2].ems5100 * 100,
-                width=0.21,
-                color=colors[i],
-                label=names[i],
-            )
-        a.set_title(
-            "EMS share at 5100 Å   /   all hosts",
-            loc="left",
-            weight="bold",
-            fontsize=11,
-        )
-        a.legend(fontsize=8, loc="lower left", frameon=True, framealpha=0.93)
-        w = wide.iloc[2:4]
-        a = ax[0, 1]
-        for i, (col, label) in enumerate(
-            zip(
-                ["joint_fieldUV", "joint_f5100", "joint_field444"],
-                ["1450 Å", "5100 Å", "F444W"],
-            )
-        ):
-            a.bar(
-                x + (i - .5) * 0.23,
-                w[col] * 100,
-                width=0.21,
-                color=["#006a79", "#d45a2c", "#d39531"][i],
-                label=label,
-            )
-        a.legend(fontsize=8, ncol=3, loc="upper center")
-        a.set_title(
-            "Field share   /   joint selection", loc="left", weight="bold", fontsize=11
-        )
-        a = ax[1, 0]
-        for i, (col, label) in enumerate(
-            zip(
-                ["over_gc", "no_target", "no_new"],
-                ["Clusters exceed target", "Missing target", "No new field stars"],
-            )
-        ):
-            a.bar(
-                x + (i - .5) * 0.23,
-                w[col] * 100,
-                width=0.21,
-                color=["#006a79", "#d39531", "#637995"][i],
-                label=label,
-            )
-        a.legend(fontsize=8, loc="upper left")
-        a.set_title(
-            "Mass budget   /   all hosts", loc="left", weight="bold", fontsize=11
-        )
-        a = ax[1, 1]
-        for i, (col, label) in enumerate(
-            zip(
-                ["joint_both", "joint_over"],
-                ["Still selected without EMS light", "Inherited field light capped"],
-            )
-        ):
-            a.bar(
-                x + (i - 0.5) * 0.32,
-                w[col] * 100,
-                width=0.30,
-                color=["#007c80", "#8556a3"][i],
-                label=label,
-            )
-        a.legend(loc="upper center", fontsize=8)
-        a.set_title(
-            "Sensitivity tests   /   joint selection",
-            loc="left",
-            weight="bold",
-            fontsize=11,
-        )
-        for a in ax.flat:
-            a.set_xticks(x, groups)
-            a.set_ylim(0, 105)
-            a.set_ylabel("Mean share (%)")
-            for bar in a.containers:
-                a.bar_label(bar, fmt="%.1f", padding=2, fontsize=8)
-        finish(
-            fig,
-            "drivers",
-            "The EMS-off test keeps the same host and time window. Budget categories overlap. Capping changes only the field spectrum at the observation epoch.",
-        )
-
-
 # EMS temperature experiment. All luminosities below are AB flux ratios at 10 pc.
-def temperature_grid(root, data, out):
-    import xml.etree.ElementTree as ET
-    w = np.load(root / 'wave.npy')
+
+
+def diagnostic_rebuild(root, fits_path, dest, physics=None, compact=False):
+    """Replay archived faint-host epochs using the original BC03 interpolation."""
+    from astropy.io import fits
+    from scipy.interpolate import interp1d
+    from scipy.sparse import csr_matrix
+
+    def read(name):
+        return dict(np.load(root / (name + ".npz")))
+
+    n, g, s, a, rad = map(read, ["nodes", "extended", "intervals", "sample", "radii"])
+    b = read("budget")["budget"]
+    age = g["age"]
+    # Keep two monochromatic anchors and three additional band averages.
+    wave = np.unique(np.r_[np.arange(1250, 7050, 50), 1450, 5100, 4050, 3600, 4200, 3500])
+    with fits.open(fits_path) as h:
+        w = h[-1].data
+        np.testing.assert_array_equal(w, np.load(root / "wave.npy"))
+        np.testing.assert_allclose(h[-2].data[1 : len(age) + 1] / 1e9, age)
+        X = np.stack([x.data[1 : len(age) + 1] for x in h[1:8]]) * w**2
+    f = interp1d(w, X)
+    X *= (g["ssp"][0, :, :, 0] / f(1450))[..., None]
+    f = interp1d(w, X, copy=False)
+
+    def band(lo, hi):
+        x = np.arange(lo, hi + 1)
+        return np.trapezoid(f(x) / x, x) / np.log(hi / lo)
+
+    Y = np.concatenate([f(wave), band(4000, 4100)[..., None], band(3620, 3720)[..., None]], axis=-1)
+    np.testing.assert_allclose(f(5100), g["ssp"][0, :, :, 1], rtol=1e-9)
+    del f, X
     nu = 2.99792458e18 / w
-    zero = 4*np.pi*(3.0856775814913673e19)**2 * 10**(-0.4*48.6)
-    temps = np.array([3500,4000,5000,6000])
-    x = 6.62607015e-27*nu[None,:]/1.380649e-16/temps[:,None]
-    # Integral L_nu dnu = L_Edd. No band-dependent or T-dependent rescaling.
-    X = 1.2570693440780086e38/zero*15/np.pi**4*x**4/np.expm1(np.minimum(700,x))/nu
-    zs = data['zs']
-    Y = np.empty((len(zs),4,8))
-    for j,u in enumerate((1450,5100)):
-        i = w.searchsorted(u)
-        Y[:,:,j] = X[:,i-1]+(X[:,i]-X[:,i-1])*(u-w[i-1])/(w[i]-w[i-1])
-    for j,b in enumerate((115,150,200,277,356,444)):
-        rows=ET.parse(LRD/'filters'/f'{b}.xml').findall('.//{*}TR')
-        lam,T=np.array([[float(c.text) for c in r[:2]] for r in rows]).T
-        for k,z in enumerate(zs):
-            i,l = np.searchsorted(w,[lam.min()/(1+z),lam.max()/(1+z)])
-            wave=w[i:l]
-            wt=np.interp(wave*(1+z),lam,T)*np.gradient(wave)/wave
-            wt/=wt.sum()
-            wt[wave<1216]=0
-            Y[k,:,2+j]=X[:,i:l] @ wt
-    diff=np.max(abs(Y[:,-1]-data['bb'])/np.maximum(data['bb'],1.e-60))
-    assert diff<1.e-10,diff
-    np.savez_compressed(out/'EMS_grid.npz',T=temps,z=zs,bb=Y)
-    print('6000 K maximum relative grid error',diff,flush=True)
-    return temps,Y,diff
+    x = 6.62607015e-27 * nu / 1.380649e-16 / 5000
+    zero = 4 * np.pi * (3.0856775814913673e19) ** 2 * 10 ** (-0.4 * 48.6)
+    f = interp1d(
+        w, 1.2570693440780086e38 / zero * 15 / np.pi**4 * x**4 / np.expm1(np.minimum(700, x)) / nu
+    )
+    bb = np.r_[f(wave), band(4000, 4100), band(3620, 3720)]
+    R = a["rec"]
+    R = R[(R[:, 6] >= 4.5) & (R[:, 6] < 8.5) & (R[:, 3] < 2)]
+    selected = None
+    if compact:
+        selected = pd.read_csv(physics[1] / "projected.csv.gz")
+        R = selected[["row", "field", "h", "cat", "weight", "age", "z"]].values
+    row = R[:, 0].astype(int)
+    m = n["match"][row]
+    dt = R[:, 5]
+
+    def mix(z):
+        return np.maximum(0, 1 - abs(np.interp(z, g["feh"], np.arange(7))[:, None] - np.arange(7)))
+
+    def coordinate(x, grid):
+        u = np.interp(x, grid, np.arange(len(grid)))
+        i = np.minimum(u.astype(int), len(grid) - 2)
+        return i, u - i
+
+    cuts = np.repeat(np.arange(len(s["interval"])), s["interval"][:, 5].astype(int))
+    mass = np.zeros_like(s["interval"])
+    np.add.at(mass, cuts, mix(s["stars"][:, 0]) * s["stars"][:, 1, None])
+    i, p = coordinate(np.log(dt), np.log(age))
+    young = np.zeros((len(row), len(bb)))
+    for j in np.unique(i):
+        q = i == j
+        young[q] = mass[row[q]] @ Y[:, j] + (mass[row[q]] * p[q, None]) @ (Y[:, j + 1] - Y[:, j])
+    # Sum stellar cohorts at each descendant with a sparse transfer matrix.
+    epoch = n["epoch"]
+    birth = n["times"][epoch]
+    origins, typ = np.unique(np.c_[birth, np.minimum(n["start"], birth)], axis=0, return_inverse=True)
+    typ = typ.ravel()
+    fieldmass = mix(n["metal"] / n["gc"]) * b[:, 3, None]
+    cap = np.clip((n["target"] - b[:, 0]) / np.maximum(b[:, 1] + b[:, 2], 1.0e-30), 0, 1)
+    old = np.zeros_like(young)
+    field = np.zeros_like(young)
+    link = np.arange(len(epoch))
+    mesh = np.unique(np.r_[0, age, np.geomspace(age[0], age[-1], 3000)])
+    at = interp1d(np.log(age), Y.transpose(1, 0, 2), axis=0)
+
+    def single(t):
+        return at(np.log(np.clip(t, age[0], age[-1])))
+
+    integral = interp1d(mesh, cumulative_trapezoid(single(mesh), mesh, axis=0, initial=0), axis=0)
+    grid = np.linspace(0, 0.003, 7)
+    l, r = coordinate(dt, grid)
+    for k, t in enumerate(n["times"]):
+        active = np.flatnonzero((link >= 0) & (epoch[link] == k))
+        ix = np.flatnonzero(epoch[m] == k)
+        if len(ix):
+
+            def matrix(ids, M):
+                return csr_matrix(
+                    (
+                        M[ids].ravel(),
+                        (np.repeat(link[ids], 7), (7 * typ[ids, None] + np.arange(7)).ravel()),
+                    ),
+                    shape=(len(epoch), len(origins) * 7),
+                )[m[ix]]
+
+            A = matrix(active[epoch[active] < k], n["mass"])
+            B = matrix(active, fieldmass)
+            for j, delay in enumerate(grid):
+                wt = np.maximum(0, 1 - abs(l[ix] + r[ix] - j))
+                use = np.flatnonzero(wt > 0)
+                if not len(use):
+                    continue
+                lo, hi = np.maximum(t + delay - origins, 0).T
+                one = single(lo)
+                avg = np.divide(
+                    integral(hi) - integral(lo),
+                    (hi - lo)[:, None, None],
+                    out=one.copy(),
+                    where=(hi > lo)[:, None, None],
+                )
+                old[ix[use]] += (A[use] @ one.reshape(-1, len(bb))) * wt[use, None]
+                field[ix[use]] += (B[use] @ avg.reshape(-1, len(bb))) * wt[use, None]
+        link[active] = n["link"][link[active]]
+    field *= cap[m, None]
+    stars = young + old
+    total = stars + s["interval"][row, 3, None] * bb
+    full = total + field
+    if selected is not None:
+        d, out = physics
+        grid = dict(np.load(d / "grids.npz"))
+        v = selected.model.values.astype(int)
+        ng = grid["spec"]
+        neb = np.zeros_like(stars)
+        for j in np.unique(i):
+            q = i == j
+            neb[q] = mass[row[q]] @ ng[:, j] + (mass[row[q]] * p[q, None]) @ (ng[:, j + 1] - ng[:, j])
+        yc = np.where(v[:, None] >= 4, grid["sms"], bb) * s["interval"][row, 3, None]
+        tau = np.load(out / "tau.npy")[row] * (v & 1)
+        k = np.interp(np.r_[wave, 4050, 3670], grid["dw"], grid["k"])
+        Y = (stars + field * R[:, 1, None] + yc + neb * ((v & 2) > 0)[:, None]) * np.exp(
+            -tau[:, None] * k
+        )
+
+        def sl(lo, hi):
+            ok = (wave >= lo) & (wave <= hi)
+            x = np.log(wave[ok])
+            x -= x.mean()
+            return np.log(Y[:, : len(wave)][:, ok]) @ x / (x @ x) - 2
+
+        selected["uv"] = sl(1500, 2500)
+        selected["opt"] = sl(4000, 7000)
+        selected["A1600"] = tau * 2.5 / np.log(10)
+        selected["Bwin"] = Y[:, -2] / Y[:, -1]
+        selected["B4050"] = Y[:, wave.searchsorted(4050)] / Y[:, wave.searchsorted(3600)]
+        selected["M1450"] = -2.5 * np.log10(Y[:, wave.searchsorted(1450)])
+        selected["weight_volume"] = selected.weight * np.diff(a["vb"])[R[:, 2].astype(int)]
+        selected.to_csv(out / "selected.csv.gz", index=False)
+        return
+    check = np.where(R[:, 1, None] == 0, total, full)[:, np.searchsorted(wave, [1450, 5100])]
+    print("Maximum fractional residual", np.max(abs(check / R[:, 7:9] - 1)), flush=True)
+    np.testing.assert_allclose(check, R[:, 7:9], rtol=1.0e-7)
+    weights = R[:, 4] * np.diff(a["vb"])[R[:, 2].astype(int)]
+    if physics is not None:
+        return matched_physics(
+            root, *physics, R, bb, stars, field, s, row, mass, age, i, p, weights, wave
+        )
+    sel = (R[:, 1] == 0) & (R[:, 3] == 0)
+    # Record separately selected control and the matched field addition.
+    w0 = weights[sel]
+
+    def quant(y, w):
+        j = np.argsort(y)
+        return np.interp([0.16, 0.5, 0.84], np.cumsum(w[j]) / w.sum(), y[j])
+
+    rows = []
+    summary = []
+
+    def slope(f, lo, hi):
+        ok = (wave >= lo) & (wave <= hi)
+        x = np.log(wave[ok])
+        x -= x.mean()
+        return np.log(f[:, : len(wave)][:, ok]) @ x / (x @ x) - 2
+
+    for name, F, mask in [
+        ("young", young, sel),
+        ("clusters", stars, sel),
+        ("EMS", total, sel),
+        ("matched_field", full, sel),
+        ("field", full, (R[:, 1] == 1) & (R[:, 3] == 0)),
+        ("detected", full, (R[:, 1] == 1) & (R[:, 3] == 1)),
+        ("single_candidate", total, (R[:, 1] == 0) & (R[:, 3] == 1)),
+    ]:
+        y = F[mask]
+        wt = weights[mask]
+        u, v = slope(y, 1500, 2500), slope(y, 4000, 7000)
+
+        def val(x):
+            return y[:, wave.searchsorted(x)]
+
+        cols = dict(
+            uv=u,
+            opt=v,
+            B4050=val(4050) / val(3600),
+            B4200=val(4200) / val(3500),
+            Bwindow=y[:, -2] / y[:, -1],
+            red=val(5100) / val(1450),
+        )
+        for key, values in cols.items():
+            summary.append(
+                [
+                    name,
+                    key,
+                    *quant(values, wt),
+                    values.min(),
+                    values.max(),
+                    np.average((u > -2.8) & (u < -0.37) & (v > 0), weights=wt),
+                ]
+            )
+        rows.append(np.column_stack([quant(z, wt) for z in (y[:, : len(wave)] / val(1450)[:, None]).T]))
+        if name in ("EMS", "field", "detected", "single_candidate"):
+            pd.DataFrame(dict(row=row[mask], z=R[mask, 6], weight=wt / wt.sum(), **cols)).to_csv(
+                dest / (name + ".csv.gz"), index=False, float_format="%.9g"
+            )
+    pd.DataFrame(summary, columns="model key p16 median p84 min max V_fraction".split()).to_csv(
+        dest / "stats.csv", index=False
+    )
+    np.savez_compressed(dest / "sed.npz", wave=wave, sed=rows, bb=bb)
+    # Expected projected energy inside 30 pc for isotropically oriented point sources.
+    em = rad["em"]
+    prob = 1 - np.sqrt(np.maximum(0, 1 - (30 / np.maximum(rad["r"], 1.0e-20)) ** 2))
+    one = np.zeros(len(s["interval"]))
+    np.maximum.at(one, cuts, em)
+    aperture = np.bincount(cuts, weights=prob * em)
+    combined = np.bincount(cuts, weights=em)
+    np.testing.assert_allclose(combined, s["interval"][:, 3])
+    pd.DataFrame(
+        [
+            [
+                name,
+                *quant(v[row[sel]] * 1.2570693440780086e38, w0),
+                v[row[sel]].max() * 1.2570693440780086e38,
+                v.max() * 1.2570693440780086e38,
+            ]
+            for name, v in [("single", one), ("30pc", aperture), ("host", combined)]
+        ],
+        columns="component p16 median p84 maximum archive_max".split(),
+    ).to_csv(dest / "lum.csv", index=False)
+    # Band-space comparison, using the same filters for model and MIDIS.
+    data = []
+    for control in (0, 1):
+        keep = (R[:, 1] == control) & (R[:, 3] == 0) & (R[:, 6] > 6)
+        data.append(
+            np.c_[R[keep, 6], weights[keep] / weights[keep].sum(), R[keep, 9:] / R[keep, 10, None]]
+        )
+    np.savez_compressed(dest / "bands.npz", main=data[0], control=data[1])
 
 
-def temperature_run(args):
-    root=args.input_dir or Path('input')
-    out=args.plot_dir or Path('temperature')
-    out.mkdir(parents=True,exist_ok=True)
-    data=dict(np.load(root/'extended.npz'))
-    temps,grid,err=temperature_grid(root,data,out)
-    intervals=dict(np.load(root/'intervals.npz'))
-    n=dict(np.load(root/'nodes.npz'))
-    anchors=np.linspace(0,.003,7)
-    light,budget=population_light(n,data,anchors)
-    saved=np.load(root/'budget.npz')['budget']
-    np.testing.assert_allclose(budget,saved,rtol=1.e-10,atol=1.e-8)
-    mask_field(n,budget,light)
-    mask_field(n,budget,light,True)
-    print('Budget verified',flush=True)
-    ns=256
+def physics_grid(root, d, grids):
+    """Convert Martins A2 and BAGPIPES Cloudy 25 spectra to common AB units."""
+    from astropy.io import fits
+    from dust_extinction.averages import G03_SMCBar
+    from scipy.interpolate import interp1d
+    from astropy import units as unit
+    import xml.etree.ElementTree as ET
+
+    g = dict(np.load(root / "extended.npz"))
+    w = np.load(root / "wave.npy")
+    c = 2.99792458e18
+    zero = 4 * np.pi * (3.0856775814913673e19) ** 2 * 10 ** (-0.4 * 48.6)
+    bol = 1.2570693440780086e38
+    u, f = np.loadtxt(d / "A2.dat").T
+    a2 = np.interp(w, u, f, left=0, right=0)
+    raw = np.trapezoid(a2, w)
+    a2 *= bol / raw
+    assert abs(np.trapezoid(a2, w) / bol - 1) < 1e-10
+    a2 *= w * w / c / zero
+    ages = g["age"][g["age"] < 0.0033]
+    with fits.open(grids / "bc03_miles_stellar_grids.fits") as h:
+        X = np.stack([a.data[1 : len(ages) + 1] for a in h[1:8]])
+    X *= (g["ssp"][0, :, : len(ages), 0] / interp1d(w, X * w**2)(1450))[..., None] * zero * c
+    ion = w <= 911.8
+    Q = np.trapezoid(X[:, :, ion] * w[ion] / (6.62607015e-27 * c), w[ion], axis=-1)
+    E = np.trapezoid(X[:, :, ion], w[ion], axis=-1)
+
+    def read(kind):
+        return fits.open(next(grids.glob("bc03_miles_nebular_" + kind + "*fits")))
+
+    U = np.log10(2.8e7 / 2.99792458e10) - 1.3 * np.log10(0.02 * 10 ** g["feh"] / 0.012)
+    cont = []
+    lines = []
+    with read("line") as L, read("cont") as C:
+        wl = L[1].data[0, 1:]
+        np.testing.assert_allclose(C[1].data[0, 1:], w)
+        ag = L[1].data[1:, 0] / 1e9
+        for j, q in enumerate(U):
+
+            def lookup(h):
+                raw = np.stack([x.data[1:, 1:] for x in h[1 + j :: 7]])
+                val = interp1d(np.arange(-4, 0.1, 0.5), raw, axis=0)(np.clip(q, -4, 0))
+                return interp1d(np.log(ag), val, axis=0)(np.log(np.maximum(ages, ag[0])))
+
+            l = lookup(L)
+            t = lookup(C)
+            # Photon budget times age-specific mean ionizing energy. No escaped LyC.
+            fac = Q[j] * (E[j] / Q[j]) / (np.trapezoid(t, w, axis=1) + l.sum(1))
+            cont.append(t * fac[:, None])
+            lines.append(l * fac[:, None])
+    cont = np.array(cont)
+    lines = np.array(lines)
+    np.testing.assert_allclose(np.trapezoid(cont, w, axis=2) + lines.sum(2), E)
+    pd.DataFrame(
+        dict(
+            feh=np.repeat(g["feh"], len(ages)),
+            age_Myr=np.tile(ages * 1000, 7),
+            logU=np.repeat(U, len(ages)),
+            QH=Q.ravel(),
+            Lion=E.ravel(),
+            Halpha=lines[:, :, np.argmin(abs(wl - 6563))].ravel(),
+        )
+    ).to_csv(d / "ion.csv", index=False)
+    cont *= w * w / c / zero
+    F = np.vstack([a2, cont.reshape(-1, len(w))])
+    z = g["zs"]
+    z = z[z <= 8.6]
+    bands = np.empty((len(z), len(F), 8))
+    bands[:, :, :2] = interp1d(w, F)([1450, 5100])
+    lines = lines.reshape(-1, len(wl))
+    for k, b in enumerate([115, 150, 200, 277, 356, 444]):
+        tab = ET.parse(LRD / "filters" / f"{b}.xml").findall(".//{*}TR")
+        lam, T = np.array([[float(x.text) for x in r[:2]] for r in tab]).T
+        for j, v in enumerate(z):
+            i, r = np.searchsorted(w, [lam.min() / (1 + v), lam.max() / (1 + v)])
+            x = w[i:r]
+            wt = np.interp(x * (1 + v), lam, T) * np.gradient(x) / x
+            den = wt.sum()
+            wt[x < 1216] = 0
+            bands[j, :, k + 2] = F[:, i:r] @ (wt / den)
+            # Line flux integrated against photon response; keep Ly-alpha at the edge.
+            bands[j, 1:, k + 2] += lines @ (
+                np.interp(wl * (1 + v), lam, T, left=0, right=0) * wl * (wl >= 1215.66) / c / zero / den
+            )
+    smc = G03_SMCBar()
+    dw = np.arange(1000.0, 14001.0)
+    k = smc(dw * unit.AA) / smc(1600 * unit.AA)
+    wave = np.load(PROJECT_ROOT / "data/diagnostics/sed.npz")["wave"]
+
+    def sample(lo, hi):
+        x = np.arange(lo, hi + 1.0)
+        return np.trapezoid(interp1d(w, F)(x) / x, x) / np.log(hi / lo)
+
+    spec = np.c_[interp1d(w, F)(wave), sample(4000, 4100), sample(3620, 3720)]
+    np.savez_compressed(
+        d / "grids.npz",
+        wave=wave,
+        neb=bands[:, 1:].reshape(len(z), 7, len(ages), 8),
+        a2=bands[:, 0],
+        spec=spec[1:].reshape(7, len(ages), -1),
+        sms=spec[0],
+        dw=dw,
+        k=k,
+        ages=ages,
+        raw=raw,
+        wl=wl,
+    )
+    print(
+        "A2 L/Ltarget before normalization",
+        raw / 3.828e42,
+        "B4050",
+        spec[0, wave.searchsorted(4050)] / spec[0, wave.searchsorted(3600)],
+        "logU",
+        U,
+    )
+
+
+def matched_physics(root, d, out, R, bb, stars, field, s, row, mass, age, i, p, weights, wave):
+    """Hold the original faint sample fixed for paired continuum tests."""
+    grid = dict(np.load(d / "grids.npz"))
+    np.testing.assert_array_equal(grid["wave"], wave)
+    tau = np.load(out / "tau.npy")[row]
+    law = np.interp(np.r_[wave, 4050, 3670], grid["dw"], grid["k"])
+    masks = [(R[:, 1] == fld) & (R[:, 3] == 0) for fld in (0, 1)]
+    em = s["interval"][row, 3, None]
+    ng = grid["spec"]
+    neb = np.zeros_like(stars)
+    for j in np.unique(i):
+        q = i == j
+        neb[q] = mass[row[q]] @ ng[:, j] + (mass[row[q]] * p[q, None]) @ (ng[:, j + 1] - ng[:, j])
+
+    def slope(f, lo, hi):
+        ok = (wave >= lo) & (wave <= hi)
+        x = np.log(wave[ok])
+        x -= x.mean()
+        return np.log(f[:, : len(wave)][:, ok]) @ x / (x @ x) - 2
+
+    stats = []
+    sed = []
+    points = []
+
+    def quant(x, w):
+        j = np.argsort(x)
+        return np.interp([0.16, 0.5, 0.84], np.cumsum(w[j]) / w.sum(), x[j])
+
+    def coord(x, g):
+        z = np.interp(x, g, np.arange(len(g)))
+        k = np.minimum(z.astype(int), len(g) - 2)
+        return k, z - k
+
+    zs = np.load(root / "extended.npz")["zs"]
+    z = R[:, 6]
+    iz, v = coord(z, zs)
+    B5000 = np.load(d / "EMS_grid.npz")["bb"][:, 2]
+
+    def at(arr):
+        return arr[iz] * (1 - v[:, None]) + arr[iz + 1] * v[:, None]
+
+    diff = em * at(grid["a2"] - B5000[: len(grid["a2"])])
+    linebands = np.zeros_like(diff)
+    for lo in range(0, len(row), 4000):
+        sl = slice(lo, lo + 4000)
+        g = grid["neb"]
+        for h, vv in enumerate([1 - v[sl], v[sl]]):
+            for l, pp in enumerate([1 - p[sl], p[sl]]):
+                linebands[sl] += (
+                    np.einsum("ij,ijk->ik", mass[row[sl]], g[iz[sl] + h, :, i[sl] + l, :])
+                    * (vv * pp)[:, None]
+                )
+    bandlaw = np.interp(
+        np.c_[
+            np.full(len(z), 1450),
+            np.full(len(z), 5100),
+            np.array([11540, 15010, 19890, 27620, 35680, 44040]) / (1 + z[:, None]),
+        ],
+        grid["dw"],
+        grid["k"],
+    )
+    for fld, mask in enumerate(masks):
+        wt = weights[mask]
+        for model in range(8):
+            y = stars[mask] + fld * field[mask] + em[mask] * (grid["sms"] if model >= 4 else bb)
+            flux = R[mask, 7:].copy()
+            if model >= 4:
+                flux += diff[mask]
+            if model & 2:
+                y += neb[mask]
+                flux += linebands[mask]
+            if model & 1:
+                y *= np.exp(-tau[mask, None] * law)
+                flux *= np.exp(-tau[mask, None] * bandlaw[mask])
+
+            def val(x):
+                return y[:, wave.searchsorted(x)]
+
+            np.testing.assert_allclose(y[:, np.searchsorted(wave, [1450, 5100])], flux[:, :2], rtol=2e-7)
+            u, b = slope(y, 1500, 2500), slope(y, 4000, 7000)
+            red = val(5100) / val(1450)
+            C = -2.5 * np.log10(flux[:, 5] / flux[:, 7])
+            delta = -2.5 * np.log10(flux[:, 7] / R[mask, 14])
+            cols = dict(
+                uv=u,
+                opt=b,
+                B4050=val(4050) / val(3600),
+                B4200=val(4200) / val(3500),
+                Bwin=y[:, -2] / y[:, -1],
+                red=red,
+                C=C,
+                dm444=delta,
+                A1600=tau[mask] * 2.5 / np.log(10) * (model & 1),
+            )
+            for key, x in cols.items():
+                stats.append(
+                    [
+                        fld,
+                        model,
+                        key,
+                        *quant(x, wt),
+                        x.min(),
+                        x.max(),
+                        np.average((u > -2.8) & (u < -0.37) & (b > 0), weights=wt),
+                    ]
+                )
+            sed.append(np.array([quant(t, wt) for t in (y[:, : len(wave)] / val(1450)[:, None]).T]))
+            high = z[mask] > 6
+            points.append(
+                np.array([quant(t[high], wt[high]) for t in (flux[:, 2:] / flux[:, 3, None]).T])
+            )
+    np.savez_compressed(
+        out / "matched.npz",
+        wave=wave,
+        sed=np.array(sed).reshape(2, 8, len(wave), 3),
+        bands=np.array(points).reshape(2, 8, 6, 3),
+    )
+    pd.DataFrame(stats, columns="field model key p16 median p84 min max V_fraction".split()).to_csv(
+        out / "matched.csv", index=False
+    )
+
+
+def physics_selection(root, d, out):
+    import subprocess, ctypes
+
+    with TemporaryDirectory() as tmp:
+        so = Path(tmp) / "measure.so"
+        subprocess.run(
+            [
+                "g++",
+                "-std=c++17",
+                "-O3",
+                "-fPIC",
+                "-shared",
+                "-fopenmp",
+                str(d / "selection.cpp"),
+                "-o",
+                str(so),
+            ],
+            check=True,
+        )
+        measure = ctypes.CDLL(str(so)).measure
+    measure.argtypes = [ctypes.c_int] * 2 + [
+        np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
+    ] * 10
+    measure.restype = None
+    n = dict(np.load(root / "nodes.npz"))
+    intervals = dict(np.load(root / "intervals.npz"))
+    data = dict(np.load(root / "extended.npz"))
+    grid = dict(np.load(d / "grids.npz"))
+    bb = np.load(d / "EMS_grid.npz")["bb"][:, 2]
+    light = np.load(out / "old.npy", mmap_mode="r")
+    budget = np.load(root / "budget.npz")["budget"]
+    M = np.maximum(n["target"], budget[:, 0])[n["match"]]
+    tau_d = np.log1p((M / 10**9.15) ** 0.97 / 1.7)
+    np.save(out / "tau.npy", tau_d)
+    ns = 256
     V = np.array([(35 / 0.6774) ** 3, (75 / 0.6774) ** 3])
     z = np.linspace(0, 16, 160001)
-    D = cumulative_trapezoid(
-        299792.458 / 67.97 / np.sqrt(0.307 * (1 + z) ** 3 + 0.693), z, initial=0
-    )
+    D = cumulative_trapezoid(299792.458 / 67.97 / np.sqrt(0.307 * (1 + z) ** 3 + 0.693), z, initial=0)
     vol = D**3
-    tau = (
-        2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
-    )
+    tau = 2 * 3.0856775814913673e19 / (3 * 67.97 * np.sqrt(0.693) * 365.25 * 86400 * 1e9)
     time = tau * np.arcsinh(np.sqrt(0.693 / 0.307) / (1 + z) ** 1.5)
 
     def vv(x):
@@ -5759,9 +2813,8 @@ def temperature_run(args):
         return np.interp(x, time[::-1], z[::-1])
 
     edges = np.arange(4, 12.01, 0.5)
-
     s, host, stars = [intervals[k] for k in ("interval", "tree", "stars")]
-    age, feh, zs, ssp, bb = [data[x] for x in ["age", "feh", "zs", "ssp", "bb"]]
+    age, feh, zs, ssp, _legacy = [data[x] for x in ["age", "feh", "zs", "ssp", "bb"]]
     ssp = ssp.transpose(0, 2, 1, 3)
 
     def interp(x, g):
@@ -5780,330 +2833,719 @@ def temperature_run(args):
     order = np.argsort(ix)
     ind = np.searchsorted(ix[order], np.arange(len(times) + 1))
 
-    bins=list(zip(edges[:-1],edges[1:]))+[(6.5,8.5),(7.2,7.6),(4.,12.)]
-    vl,vh=np.interp(np.array(bins).T,z,vol)
-    keys='hosts uv_ok x_ok y_ok pass3 pass3_det M1450 F444W C150_200 C277_356 C277_444'.split()
-    vals=np.zeros((len(bins),2,4,len(keys)))
-    peaks=np.full((len(bins),2,4,2),-np.inf)
-    check=np.zeros((2,16,4))
-    young={}
-    clouds=set()
-    hits=[]
-    stats=np.zeros((len(bins),2,4,6))
-    limits=np.full((len(bins),2,4,3),-np.inf)
-    counts=np.zeros((len(bins),2,4),int)
-    treesets=defaultdict(set)
-    Edd=1.2570693440780086e38
-    # Unresolved single object ceiling from the complete birth catalogue
-    single=np.load(root/'birth.npz')['m'].max()*Edd
+    vb = np.interp(edges, z, vol)
+    records = []
+    sums = np.zeros((16, 2, 8, 9))
+    piv = np.array([11540, 15010, 19890, 27620, 35680, 44040])
     for key, (birth, start, end) in enumerate(times):
-        if zz(end) > 12 or zz(start) < 4:
+        if zz(end) > 8.5 or zz(start) < 4.5:
             continue
         te = np.linspace(start, end, ns + 1)
-        tm = (te[:-1] + te[1:]) / 2
-        redshift = zz(tm)
+        dt = (te[:-1] + te[1:]) / 2 - birth
+        rz = zz(dt + birth)
         v = vv(te)
-        ia, fa = interp(np.log10(tm - birth), np.log10(age))
-        iz, fz = interp(redshift, zs)
-        spectrum = 0
-        ems = 0
-        for u, q in enumerate([1 - fz, fz]):
-            ems = ems + bb[iz + u] * q[:, None]
-            for l, p in enumerate([1 - fa, fa]):
-                spectrum = spectrum + ssp[iz + u, ia + l] * (q * p)[:, None, None]
-        dm = (
-            25
-            + 5 * np.log10(np.interp(redshift, z, D) * (1 + redshift))
-            - 2.5 * np.log10(1 + redshift)
+        weights = np.maximum(
+            0, np.minimum(v[:-1, None], vb[1:]) - np.maximum(v[1:, None], vb[:-1])
+        ) / np.diff(vb)
+        ia, fa = interp(np.log(dt), np.log(age))
+        iz, fz = interp(rz, zs)
+        iz = np.minimum(iz, len(grid["a2"]) - 2)
+
+        def agez(arr):
+            return sum(
+                arr[iz + i, ia + j] * (u * p)[:, None, None]
+                for i, u in enumerate([1 - fz, fz])
+                for j, p in enumerate([1 - fa, fa])
+            )
+
+        star = agez(ssp)
+        neb = agez(grid["neb"].transpose(0, 2, 1, 3))
+        cool = np.hstack([x[iz] * (1 - fz[:, None]) + x[iz + 1] * fz[:, None] for x in [bb, grid["a2"]]])
+        law = np.interp(
+            np.c_[np.full(ns, 1450), np.full(ns, 5100), piv[None, :] / (1 + rz[:, None])],
+            grid["dw"],
+            grid["k"],
         )
-        weights=np.maximum(0,np.minimum(v[:-1,None],vh)-np.maximum(v[1:,None],vl))/(vh-vl)
-        valid=np.flatnonzero(weights.sum(axis=0))
-        bbT=grid[iz]*(1-fz[:,None,None])+grid[iz+1]*fz[:,None,None]
-        ia2,fa2=interp(tm-birth,anchors)
-        if key%30==0: print(key,len(times),flush=True)
-        for k in range(ind[key],ind[key+1],384):
-            rows=order[k:min(k+384,ind[key+1])]
-            box=1/V[(host[rows]>=5568).astype(int)]
-            L=(mass[rows] @ spectrum.transpose(1,0,2).reshape(7,-1)).reshape(len(rows),ns,8)
-            me=s[rows,3,None,None]
-            if 16 in valid:
-                m=-2.5*np.log10(np.maximum(L+me*ems,1.e-60))
-                p=((m[:,:,3]-m[:,:,4]<.8)&(m[:,:,5]-m[:,:,6]>.7)&(m[:,:,5]-m[:,:,7]>1)&(weights[:,16]>0)).sum(axis=1)
-                young.update(zip(rows[p>0],p[p>0]))
-            for h in range(2):
-                extra=light[rows,h]
-                L+=extra[:,ia2]*(1-fa2)[None,:,None]+extra[:,ia2+1]*fa2[None,:,None]
-                for it,T in enumerate(temps):
-                    M=-2.5*np.log10(np.maximum(L+me*bbT[:,it],1.e-60))
-                    U,a,b,c,d,e,f=[M[:,:,i] for i in (0,2,3,4,5,6,7)]
-                    F=f+dm
-                    u,x,y=b-c,d-e,d-f
-                    P=(u<.8)&(x>.7)&(y>1)
-                    det=F<27.7
-                    if T==6000:
-                        common=(a-c>-.5)&(((a-b<.8)&(c-d>.7)&(c-e>1))|((u<.8)&(x>.6)&(y>.7)))
-                        baseline=[common,det,common&det,common&det&(U>=-21.5)&(U< -18.5)]
-                    vec=np.array([np.full(ns,box.sum())]+[box @ q for q in (u<.8,x>.7,y>1,P,P&det,U,F,u,x,y)])
-                    vals[valid,h,it]+=weights[:,valid].T @ vec.T
-                    for j in valid:
-                        ok=weights[:,j]>0
-                        peaks[j,h,it]=np.maximum(peaks[j,h,it],[x[:,ok].max(),y[:,ok].max()])
-                        if T==6000 and j<16:
-                            check[h,j]+=[box @ (q @ weights[:,j]) for q in baseline]
-                        # Aggregate on each shell without retaining millions of samples.
-                        if not P.any(): continue
-                        take=P & ok
-                        ids=np.where(take.any(axis=1))[0]
-                        if not len(ids): continue
-                        counts[j,h,it]+=len(ids)
-                        treesets[j,h,it].update(host[rows[ids]])
-                        r,t=np.where(take)
-                        lum=s[rows[r],3]*Edd
-                        wgt=weights[t,j]*box[r]
-                        vals_pass=[U[r,t],F[r,t],u[r,t],x[r,t],y[r,t],lum]
-                        stats[j,h,it]+=[wgt @ col for col in vals_pass]
-                        limits[j,h,it]=np.maximum(limits[j,h,it],[-U[r,t].min(),-F[r,t].min(),lum.max()])
-                        if j in (16,17):
-                            pick=np.where(take,F,np.inf).argmin(axis=1)[ids]
-                            ii=rows[ids]
-                            hits.append(pd.DataFrame(dict(zlo=bins[j][0],field=h,T_K=T,row=ii,tree=host[ii],sample=pick,z=redshift[pick],
-                                C150_200=u[ids,pick],C277_356=x[ids,pick],C277_444=y[ids,pick],M1450=U[ids,pick],F444W=F[ids,pick],
-                                L_EMS=s[ii,3]*Edd,N_EMS=s[ii,4],density=(take[ids] @ weights[:,j])*box[ids])))
-                    if 17 in valid:
-                        sel=(weights[:,17]>0)&(u<.8)
-                        # Sparse occupied 0.01 mag cells, no frequency interpretation.
-                        ids=np.unique(np.floor(x[sel]*100).astype(int)*10000+np.floor(y[sel]*100).astype(int)+2000)
-                        clouds.update((h,T,int(i)) for i in ids)
-    old=pd.read_csv(root/'young_pass.csv')
-    assert young==dict(zip(old.row,old.n_pass)),young
-    audit=dict(max_grid_relative_error=err,young_pass_intervals=len(young),single_ceiling_erg_s=single,
-               max_abs_mass_error=float(abs(saved-budget).max()))
-    for h,variant in enumerate((1,3)):
-        ref=np.load(root/f'result{variant}.npz')
-        cols=[list(ref['names']).index(q) for q in ('colour','F444','phot','uv_phot')]
-        truth=ref['tot'][:,cols]
-        audit[f'variant{variant}_max_abs_density_error']=float(abs(check[h]-truth).max())
-        np.testing.assert_allclose(check[h],truth,atol=1e-16,rtol=1e-9)
-    (out/'validation.json').write_text(json.dumps(audit,indent=2))
-    pts=pd.concat(hits,ignore_index=True) if hits else pd.DataFrame(columns=["field","T_K","zlo","density"])
-    pts.to_csv(out/'passing.csv.gz',index=False)
-    pd.DataFrame([(h,T,(i//10000+.5)/100,(i%10000-1999.5)/100) for h,T,i in sorted(clouds)],
-                 columns=['field','T_K','x','y']).to_csv(out/'cloud.csv',index=False)
-    records=[]
-    for j,(lo,hi) in enumerate(bins):
-        for h in range(2):
-            for it,T in enumerate(temps):
-                rec=dict(zlo=lo,zhi=hi,field=h,T_K=T)
-                arr=vals[j,h,it].copy()
-                if arr[0]:
-                    arr[6:]/=arr[0]
-                    rec.update(dict(zip(keys,arr)))
-                    rec.update(max_x=peaks[j,h,it,0],max_y=peaks[j,h,it,1])
-                else:
-                    rec['hosts']=0
-                rec.update(intervals=counts[j,h,it],trees=len(treesets[j,h,it]))
-                if arr[4]>0:
-                    for col,val in zip(keys[6:]+['L_EMS'],stats[j,h,it]):
-                        rec['mean_pass_'+col]=val/arr[4]
-                    A,B,C=limits[j,h,it]
-                    rec.update(brightest_M1450=-A,brightest_F444W=-B,max_L_EMS=C)
-                if j in (16,17):
-                    pp=pts[(pts.field==h)&(pts.T_K==T)&(pts.zlo==lo)]
-                    np.testing.assert_allclose(pp.density.sum(),arr[4],rtol=1e-9,atol=1e-18)
-                records.append(rec)
-    pd.DataFrame(records).to_csv(out/'temperature.csv',index=False)
-    print(audit,flush=True)
-    temperature_bright(root,out,intervals,data,grid,temps,n,light,anchors,mass)
-    temperature_pages(root,out)
-def temperature_pages(root,out):
-    import xml.etree.ElementTree as ET
-    from scipy.integrate import quad
-    from matplotlib.ticker import FuncFormatter
-    fits=pd.read_csv(root/'Red_Eyes.csv')
-    z0=7.4
-    dl=(1+z0)*quad(lambda z:299792.458/67.97/np.sqrt(.307*(1+z)**3+.693),0,z0)[0]*3.0856775814913673e24
-    rr=ET.parse(LRD/'filters'/'444.xml').findall('.//{*}TR')
-    lam,response=np.array([[float(c.text) for c in r[:2]] for r in rr]).T
-    nu=2.99792458e18*(1+z0)/lam
-    def proxy(T,L):
-        x=6.62607015e-27*nu/(1.380649e-16*T)
-        lnu=L*15/np.pi**4*x**4/np.expm1(x)/nu
-        return -2.5*np.log10(np.average(lnu,weights=response*np.gradient(lam)/lam)*(1+z0)/(4*np.pi*dl**2))-48.6
-    fits['F444W_BB_proxy_z7.4']=[proxy(t,l) for t,l in zip(fits.T_K,fits.L_erg_s)]
-    fits.to_csv(out/'fits_proxy.csv',index=False)
-    d=pd.read_csv(out/'temperature.csv')
-    cloud=pd.read_csv(out/'cloud.csv')
-    pts=pd.read_csv(out/'passing.csv.gz')
-    broad=d[(d.zlo==6.5)&(d.zhi==8.5)]
-    narrow=d[d.zlo==7.2]
-    obs=np.array([[.77,1.62],[.78,2.05],[1.,2.07]])
-    np.savetxt(out/'fig2_approx.csv',obs,delimiter=',',header='C277_356,C277_444',comments='')
-    audit=json.loads((out/'validation.json').read_text())
-    gap=broad[['field','T_K','brightest_M1450','brightest_F444W','max_L_EMS']].copy()
-    gap['delta_UV_host']=gap.brightest_M1450+19
-    for i,row in fits.iterrows():
-        gap[f'Lratio_{i+1}']=row.L_erg_s/gap.max_L_EMS
-        gap[f'delta_F444_proxy_{i+1}']=gap.brightest_F444W-row.iloc[-1]
-    gap.to_csv(out/'gaps.csv',index=False)
-    ink='#172f46'
-    colors=['#b14b27','#ce8c16','#088279','#3955a1']
-    temps=[3500,4000,5000,6000]
-    def page(title,sub):
-        fig=plt.figure(figsize=(12,8))
-        fig.text(.07,.928,title,fontsize=21,weight='bold')
-        fig.text(.07,.885,sub,fontsize=11,color='#4e6377')
-        return fig
-    def end(fig,lines):
-        for i,s in enumerate(lines):
-            fig.text(.07,.095-i*.027,s,fontsize=9,color='#425870')
-        pdf.savefig(fig)
-        plt.close(fig)
-    labels=['clusters + EMS','clusters + EMS + capped field']
-    with plt.rc_context({'font.family':'DejaVu Sans','font.size':10,'text.color':ink,
-        'axes.labelcolor':ink,'axes.titleweight':'bold','axes.spines.right':False,
-        'axes.spines.top':False,'axes.edgecolor':'#a1b1bf','xtick.color':ink,'ytick.color':ink,
-        'legend.frameon':False,'pdf.fonttype':42}), PdfPages(out/'EMS_temperature.pdf') as pdf:
-        fig=page('Red Eyes   /   Optical colour plane','7.2 < z < 7.6     •     F150W − F200W < 0.8     •     Whole branches with at least one live EMS')
-        axs=fig.subplots(2,4,sharex=True,sharey=True)
-        fig.subplots_adjust(left=.085,bottom=.205,top=.79,right=.97,wspace=.12,hspace=.30)
-        for h in range(2):
-            for it,T in enumerate(temps):
-                ax=axs[h,it]
-                r=cloud[(cloud.field==h)&(cloud.T_K==T)]
-                ax.fill_between([.7,1.55],1,3.6,color='#f4eddf')
-                ax.plot([.7,.7,1.55],[3.6,1,1],ls='--',lw=1,color='#aa916b')
-                ax.scatter(r.x,r.y,s=3,color=colors[it],lw=0,rasterized=True)
-                ax.scatter(*obs.T,s=29,c=ink,marker='D',edgecolor='white',lw=.6)
-                ax.set(xlim=(-.3,1.35),ylim=(-.55,2.7),xticks=[0,.4,.8,1.2])
-                ax.set_title(str(T)+' K',loc='left',color=colors[it],fontsize=12)
-                if not it: ax.set_ylabel(('With field' if h else 'No field')+'\nF277W − F444W')
-                if h: ax.set_xlabel('F277W − F356W')
-        end(fig,['Diamonds   Approximate image-plane readings from Yanagisawa et al. (2601.06015v2), Fig. 2, via Faint_LRD. Three images trace two sources.',
-            'Coloured cells   Occupied 0.01 mag bins, without frequency weighting. The shaded area requires both optical cuts at the same time.',
-            'Both rows include young and older cluster-born stars. The lower row adds the capped field population. No aperture or lens model is applied.'])
-        fig=page('How many hosts pass all three cuts?','Comoving density in Δz = 0.5 shells     •     No luminosity, size or detection cut')
-        axs=fig.subplots(2,1,sharex=True,sharey=True)
-        fig.subplots_adjust(left=.11,bottom=.20,top=.79,right=.96,hspace=.37)
-        pos=d.pass3[d.pass3>0]
-        base=10**(np.floor(np.log10(pos.min()))-1)
-        for h,ax in enumerate(axs):
-            ax.set_title(labels[h],loc='left',fontsize=12)
-            ax.axvspan(7.2,7.6,color='#e3efef')
-            ax.set_yscale('log')
-            for it,T in enumerate(temps):
-                q=d[(d.zhi-d.zlo==.5)&(d.field==h)&(d.T_K==T)]
-                zq=(q.zlo+q.zhi)/2
-                if it==0:
-                    for a,b in zip(q.zlo[q.hosts==0],q.zhi[q.hosts==0]):
-                        ax.axvspan(a,b,color='#ededed')
-                y=q.pass3.where(q.pass3>0)
-                off=(it-1.5)*.064
-                ax.plot(zq+off,y,marker='o',ms=5,lw=1.35,color=colors[it],label=f'{T} K')
-                ax.scatter(zq[q.pass3==0]+off,np.full(sum(q.pass3==0),base),marker='x',s=24,c=colors[it])
-            ax.set(xlim=(4,12),xticks=np.arange(4,12.1,.5),ylabel=r'$n_{3}$  [cMpc$^{-3}$]')
-            ax.grid(axis='y',lw=.6,alpha=.26)
-            ax.set_ylim(base*.6,pos.max()*4)
-        axs[0].legend(loc='lower right',bbox_to_anchor=(1,1),ncol=4)
-        axs[1].set_xlabel('Redshift')
-        end(fig,['Cuts   F150W − F200W < 0.8,   F277W − F356W > 0.7,   F277W − F444W > 1.0. All must hold at the same midpoint.',
-            'Crosses mark zero hits. Grey indicates no active interval sampled. Teal marks the Red Eyes comparison window. Symbols are offset for clarity.',
-            'Each box is volume-normalised separately. Discrete formation epochs affect individual shells. The two observed sources supply no density estimate.'])
-        fig=page('What changes when EMSs cool?','6.5 < z < 8.5     •     Volume-weighted mean AB magnitudes and colours of the same active hosts')
-        axs=fig.subplots(2,3)
-        fig.subplots_adjust(left=.085,bottom=.21,top=.79,right=.97,wspace=.32,hspace=.48)
-        for i,(ax,col,title) in enumerate(zip(axs.flat,['C150_200','C277_356','C277_444','M1450','F444W','pass3'],
-            ['F150W − F200W','F277W − F356W','F277W − F444W','Absolute M1450','Apparent F444W','Three-cut fraction'])):
-            for h,c in enumerate(('#24658b','#b95227')):
-                sub=broad[broad.field==h]
-                y=sub[col] if i!=5 else 100*sub.pass3/sub.hosts
-                ax.plot(temps,y,marker=['o','s'][h],color=c,label=['No field','Capped field'][h])
-            ax.set_title(title,loc='left',fontsize=11)
-            ax.set_xticks(temps)
-            ax.ticklabel_format(useOffset=False,axis='y')
-            if i>=3: ax.set_xlabel('EMS temperature  [K]')
-            if i in (3,4): ax.invert_yaxis()
-            ax.grid(axis='y',alpha=.22)
-            ax.set_ylabel('Per cent' if i==5 else 'mag')
-        axs[0,2].legend(ncol=2,bbox_to_anchor=(1,1.35),loc='upper right')
-        end(fig,['All panels except the fraction include every sampled active host. Means are computed in magnitudes. The passing population can change with T.',
-            'Fixed bolometric light per EMS. The 1450 Å continuum is dominated by ordinary stars. The cooler blackbody puts more light beyond F444W.',
-            'Inputs   TNG50 + TNG100, BC03, 256 time midpoints, 3 Myr maximum EMS lifetime. No dust, nebular emission, AGN or noise.'])
-        fig=page('The luminosity of colour-selected hosts','6.5 < z < 8.5     •     Brightest qualifying host in each band and largest simultaneous EMS sum')
-        axs=fig.subplots(1,3)
-        fig.subplots_adjust(left=.085,bottom=.245,top=.75,right=.97,wspace=.35)
-        for i,(ax,col,title) in enumerate(zip(axs,['brightest_M1450','brightest_F444W','max_L_EMS'],
-              ['Whole host  /  M1450','Whole host  /  F444W','Live EMSs  /  bolometric'])):
-            for h,c in enumerate(('#24658b','#b95227')):
-                sub=broad[broad.field==h]
-                ax.plot(sub.T_K+(h-.5)*65,sub[col],marker=['o','s'][h],color=c,label=['No field','Capped field'][h])
-            ax.set_title(title,loc='left',fontsize=11)
-            ax.set_xticks(temps)
-            ax.set_xlabel('EMS temperature  [K]')
-            ax.grid(axis='y',alpha=.2)
-            ax.set_xlim(1950 if i==2 else 3250,6400)
-            if i==2:
-                ax.axhline(audit['single_ceiling_erg_s'],color='#628672',ls='--',label='One EMS ceiling')
-                ax.set_yscale('log')
-                ax.set_ylim(7e40,1.5e44)
-                ax.set_ylabel(r'Luminosity  [erg s$^{-1}$]')
-                ax.set_xticks([2500,3500,4500,5500])
-            else:
-                ax.invert_yaxis()
-                ax.set_ylabel('AB mag')
-        axs[0].axhline(-19,ls='--',color=ink,label='Host ≈ −19')
-        axs[0].axhline(-17,ls=':',color='#7e7198',label='Red Eyes ≳ −17')
-        for i,row in fits.iterrows():
-            col=['#672c56','#986c16'][i]
-            axs[1].axhline(row.iloc[-1],ls=['--',':'][i],color=col,label=f'LRD{i+1} proxy')
-            axs[2].errorbar(row.T_K,row.L_erg_s,xerr=[[row.minus_K],[row.plus_K]],yerr=[[row.minus_L],[row.plus_L]],
-                            fmt='D',capsize=3,color=col,label=f'LRD{i+1} fit')
-        for ax in axs: ax.legend(loc='lower left',bbox_to_anchor=(-.06,1.09),fontsize=8,ncol=2,columnspacing=.85)
-        end(fig,['Missing symbols mean zero passes. Extrema may occur in different hosts. The dashed green line uses the largest single birth mass at any redshift.',
-            'F444W proxy   Smooth blackbodies at the fitted T and L, placed at z = 7.4 without lensing. These lines are not measured fluxes or total host values.',
-            'Diamonds   Source-plane fits with marginal errors from §4.2 and Figs. 24–25 via Faint_LRD. Their Balmer cutoff is absent from the EMS model.'])
-def temperature_bright(root,out,intervals,data,grid,temps,n,light,anchors,mass):
-    # Re-sample the sole bright passing interval in the Red Eyes shell.
-    from scipy.integrate import quad
-    records=[]
-    for step in (0.5,0.25):
-        if step==0.25:
-            anchors=np.linspace(0,.003,13)
-            light,budget=population_light(n,data,anchors)
-            mask_field(n,budget,light)
-            mask_field(n,budget,light,True)
-        i=151685
-        birth,start,end,me=intervals['interval'][i,:4]
-        for ns in (256,2048):
-            tt=start+(np.arange(ns)+.5)*(end-start)/ns
-            z=np.array([CosmicAge2Redshift(t) for t in tt])
-            def interp(x,g):
-                p=np.interp(x,g,np.arange(len(g)))
-                k=np.minimum(p.astype(int),len(g)-2)
-                return k,p-k
-            iz,dz=interp(z,data['zs'])
-            ia,da=interp(np.log10(tt-birth),np.log10(data['age']))
-            ii,di=interp(tt-birth,anchors)
-            L=sum(np.einsum('ijk,j->ik',data['ssp'][iz+j,:,ia+k],mass[i])*(a*b)[:,None]
-                  for j,a in enumerate([1-dz,dz]) for k,b in enumerate([1-da,da]))
-            ext=light[i][:,ii]*(1-di)[None,:,None]+light[i][:,ii+1]*di[None,:,None]
-            for it,T in enumerate(temps):
-                em=me*(grid[iz,it]*(1-dz[:,None])+grid[iz+1,it]*dz[:,None])
-                for h in (0,1):
-                    f=L+ext[0]+em+h*ext[1]
-                    U,b,c,d,e,g=(-2.5*np.log10(f[:,[0,3,4,5,6,7]])).T
-                    ok=(b-c<.8)&(d-e>.7)&(d-g>1)
-                    records.append(dict(row=i,step_Myr=step,samples=ns,T_K=T,field=h,dt_Myr=1000*(end-start),
-                        pass_fraction=ok.mean(),max_C277_444=(d-g).max(),min_C277_444=(d-g).min(),
-                        peak_field_fraction444=(h*ext[1,:,7]/f[:,7]).max(),peak_EMS_fraction444=(em[:,7]/f[:,7]).max(),
-                        peak_field_fractionUV=(h*ext[1,:,0]/f[:,0]).max()))
-    pd.DataFrame(records).to_csv(out/'bright_check.csv',index=False)
+        dm = 25 + 5 * np.log10(np.interp(rz, z, D) * (1 + rz)) - 2.5 * np.log10(1 + rz)
+        rows = order[ind[key] : ind[key + 1]]
+        for h in np.flatnonzero(weights.sum(axis=0)):
+            clock = np.c_[weights[:, h], dt / 0.0005, 10 ** (-0.4 * (27.7 - dm)), np.arange(ns)]
+            use = clock[:, 0] > 0
+            r = np.zeros((len(rows), 2, 8, 9))
+            measure(
+                len(rows),
+                int(use.sum()),
+                *[
+                    np.ascontiguousarray(t, dtype=float)
+                    for t in [
+                        mass[rows],
+                        light[rows],
+                        s[rows, 3],
+                        tau_d[rows],
+                        star[use],
+                        neb[use],
+                        cool[use],
+                        law[use],
+                        clock[use],
+                        r,
+                    ]
+                ],
+            )
+            r /= V[(host[rows] >= 5568).astype(int), None, None, None]
+            sums[h] += r.sum(0)
+            for cat, (j, k) in enumerate([(0, 3), (2, 4), (7, 8)]):
+                ii, fld, model = np.nonzero(r[:, :, :, j])
+                if not len(ii):
+                    continue
+                ww = r[ii, fld, model, j]
+                step = np.rint(r[ii, fld, model, k] / ww).astype(int)
+                records.append(
+                    np.c_[
+                        rows[ii],
+                        fld,
+                        model,
+                        np.full_like(ii, h),
+                        np.full_like(ii, cat),
+                        ww,
+                        dt[step],
+                        rz[step],
+                    ]
+                )
+    R = np.vstack(records)
+    np.savez_compressed(out / "selection.npz", rec=R, sums=sums, vb=vb)
+    print("selection records", R.shape, flush=True)
 
 
+def physics_project(root, d, out):
+    """Reuse the 128 original directions for known sources and extend for new ones."""
+    data = dict(np.load(root / "extended.npz"))
+    n = dict(np.load(root / "nodes.npz"))
+    intervals = dict(np.load(root / "intervals.npz"))
+    rads = dict(np.load(root / "radii.npz"))
+    scales = np.load(root / "re.npy")
+    light = np.load(out / "old.npy", mmap_mode="r")
+    cache = dict(np.load(out / "selection.npz"))
+    grid = dict(np.load(d / "grids.npz"))
+    data["bb"] = np.load(d / "EMS_grid.npz")["bb"][:, 2]
+    rec = cache["rec"]
+    from scipy.special import gammainc, gammaincinv, chndtr
+    from scipy.integrate import cumulative_trapezoid
+
+    s = intervals["interval"]
+    cuts = np.r_[0, np.cumsum(s[:, 5].astype(int))]
+    match = n["match"]
+    zgrid = np.arange(0, 13, 0.0001)
+    da = cumulative_trapezoid(
+        299792.458 / 67.97 / np.sqrt(0.307 * (1 + zgrid) ** 3 + 0.693), zgrid, initial=0
+    ) / (1 + zgrid)
+    # Gaussian PSF and offset point-source enclosed energy, aperture diameters 0.2/0.4 arcsec.
+    off = np.linspace(0, 1.5, 6001)
+    sigma = 0.145 / np.sqrt(8 * np.log(2))
+    psf = np.array(
+        [chndtr(np.full_like(off, (r / sigma) ** 2), 2.0, (off / sigma) ** 2) for r in [0.1, 0.2]]
+    )
+    shape = 4.4
+    bn = gammaincinv(shape, 0.5)
+    profile = (gammaincinv(shape, (np.arange(2048) + 0.5) / 2048) / bn) ** 2.2
+    scale = np.geomspace(1.0e-6, 100, 2000)
+    smooth = np.array([np.interp(scale[:, None] * profile, off, u).mean(1) for u in psf])
+
+    def interp(x, g):
+        y = np.interp(x, g, np.arange(len(g)))
+        i = np.minimum(y.astype(int), len(g) - 2)
+        return i, y - i
+
+    R = rec[rec[:, 4] > 0]
+    row = R[:, 0].astype(int)
+    model = R[:, 2].astype(int)
+
+    def expand(rows):
+        count = np.diff(cuts)[rows]
+        j = np.repeat(np.arange(len(rows)), count)
+        ii = np.arange(len(j)) + np.repeat(cuts[rows] - np.r_[0, np.cumsum(count)[:-1]], count)
+        return j, ii, intervals["tree"][rows[j]].astype(np.int64) * 10000000 + rads["id"][ii]
+
+    idx, ii, key = expand(row)
+    legacy = np.load(root / "project1.npz")
+    older = np.unique(expand(legacy["records"][:, 0].astype(int))[2])
+    extra = np.setdiff1d(key, older)
+    allkeys = np.r_[older, extra]
+    order = np.argsort(allkeys)
+    inverse = order[np.searchsorted(allkeys[order], key)]
+    re = scales[match[row]]
+    assert np.all(np.isfinite(re))
+    dt, z = R[:, 6:8].T
+    i, t = interp(dt, np.linspace(0, 0.003, 7))
+
+    def ext(j):
+        return light[row, j, i, 7] * (1 - t) + light[row, j, i + 1, 7] * t
+
+    galaxy = ext(0) + ext(1) * R[:, 1]
+    a, b = interp(intervals["stars"][ii, 0], data["feh"])
+    i, t = interp(np.log(dt), np.log(data["age"]))
+    j, v = interp(z, data["zs"])
+
+    def spec(S):
+        return sum(
+            S[j + h, :, i + k, 7] * (p * q)[:, None]
+            for h, p in enumerate([1 - v, v])
+            for k, q in enumerate([1 - t, t])
+        )
+
+    star = spec(data["ssp"]) + spec(grid["neb"]) * ((model & 2) > 0)[:, None]
+
+    def cool(x):
+        return x[j, 7] * (1 - v) + x[j + 1, 7] * v
+
+    em = np.where(model >= 4, cool(grid["a2"]), cool(data["bb"]))
+    flux = (star[idx, a] * (1 - b) + star[idx, a + 1] * b) * intervals["stars"][ii, 1] + em[idx] * rads[
+        "em"
+    ][ii]
+    # The common screen cancels in a same-filter aperture ratio.
+    pc = np.interp(z, zgrid, da) * 1.0e6 / 206265
+    smoothflux = np.array([np.interp(re / pc, scale, y) * galaxy for y in smooth])
+    rng = np.random.default_rng(1212)
+    rngnew = np.random.default_rng(1213)
+    prob = np.zeros(len(row))
+    for _ in range(128):
+        mu = np.r_[rng.random(len(older)), rngnew.random(len(extra))][inverse]
+        theta = rads["r"][ii] * np.sqrt(1 - mu**2) / pc[idx]
+        a1, a2 = smoothflux + np.array(
+            [np.bincount(idx, weights=flux * np.interp(theta, off, x), minlength=len(row)) for x in psf]
+        )
+        prob += ((a1 > 0) & (a2 < 1.7 * a1)) / 128.0
+    table = pd.DataFrame(R, columns="row field model h cat weight age z".split())
+    table["tree"] = intervals["tree"][row]
+    table["compact"] = prob
+    table.to_csv(out / "projected.csv.gz", index=False)
+    results = []
+    bins = [(i, 1) for i in range(1, 9)] + [(1, 4), (5, 4)]
+    dv = np.diff(cache["vb"])
+    for h, length in bins:
+        dur = dv[h : h + length]
+        agg = np.average(cache["sums"][h : h + length], axis=0, weights=dur)
+        for fld in range(2):
+            for m in range(8):
+                for cat, j in [(1, 0), (2, 5)]:
+                    ok = (
+                        (R[:, 1] == fld)
+                        & (model == m)
+                        & (R[:, 4] == cat)
+                        & (R[:, 3] >= h)
+                        & (R[:, 3] < h + length)
+                    )
+                    weights = R[ok, 5] * dv[R[ok, 3].astype(int)] / dur.sum()
+                    w = weights * prob[ok]
+                    uv, colour, depth = agg[fld, m, j : j + 3]
+                    np.testing.assert_allclose(weights.sum(), depth, atol=1e-16)
+                    tree = intervals["tree"][row[ok]]
+                    results.append(
+                        [
+                            fld,
+                            m,
+                            ["", "faint", "bright"][cat],
+                            4 + h / 2,
+                            4 + (h + length) / 2,
+                            uv,
+                            colour,
+                            depth,
+                            w.sum(),
+                            len(np.unique(tree)),
+                            len(np.unique(tree[w > 0])),
+                        ]
+                    )
+    result = pd.DataFrame(
+        results, columns="field model sample zlo zhi uv colour flux compact trees compact_trees".split()
+    )
+    base = pd.read_csv(PROJECT_ROOT / "data/diagnostics/density.csv")
+    for x in result[result.model == 0].itertuples():
+        a = base[
+            (base.model.str.contains("field") == bool(x.field))
+            & (base["sample"] == x.sample)
+            & (base.zlo == x.zlo)
+            & (base.zhi == x.zhi)
+        ].iloc[0]
+        np.testing.assert_allclose(
+            [x.uv, x.colour, x.flux, x.compact], [a.uv, a.colour, a.flux, a.compact], atol=1e-15
+        )
+    result.to_csv(out / "density.csv", index=False)
+
+
+def physics_run(args):
+    root = args.input_dir or Path("input")
+    d = PROJECT_ROOT / "data/physics"
+    out = args.plot_dir or Path("LRD_sequence")
+    out.mkdir(parents=True, exist_ok=True)
+    if args.recompute:
+        if not args.ssp_fits:
+            raise ValueError("Supply --ssp-fits with the BAGPIPES stellar grid path")
+        physics_grid(root, d, args.ssp_fits.parent)
+        n = dict(np.load(root / "nodes.npz"))
+        g = dict(np.load(root / "extended.npz"))
+        light, b = population_light(n, g, np.linspace(0, 0.003, 7))
+        np.testing.assert_allclose(b, np.load(root / "budget.npz")["budget"], rtol=1e-7, atol=0.001)
+        mask_field(n, b, light, True)
+        np.save(out / "old.npy", light)
+        del n, g, light, b
+        physics_selection(root, d, out)
+        physics_project(root, d, out)
+        for compact in (False, True):
+            diagnostic_rebuild(root, args.ssp_fits, None, (d, out), compact)
+    else:
+        for name in ["matched.npz", "matched.csv", "selected.csv.gz", "density.csv"]:
+            if (out / name).resolve() != (d / name).resolve():
+                shutil.copyfile(d / name, out / name)
+    lrd_sequence(out)
+
+
+def lrd_sequence(out):
+    """Render the seven non-overlapping questions in the current EMS study."""
+    import fitz
+    from matplotlib.font_manager import FontProperties
+
+    d = DATA_ROOT / "diagnostics"
+    sed = dict(np.load(out / "matched.npz"))
+    base = dict(np.load(d / "sed.npz"))
+    np.testing.assert_array_equal(base["wave"], sed["wave"])
+    np.testing.assert_allclose(base["sed"][2, 1], sed["sed"][0, 0, :, 1], rtol=1.0e-7)
+    w = sed["wave"]
+    stats = pd.read_csv(out / "matched.csv").set_index(["field", "model", "key"])
+    densities = pd.read_csv(out / "density.csv").query("sample=='faint'")
+    fine = densities.query("zhi-zlo==0.5")
+    wide = densities.query("zhi-zlo==2").set_index(["field", "model", "zlo"]).sort_index()
+    obs = pd.read_csv(d / "integrated.csv").query("sample=='faint' and survey!='MIDIS'")
+    ref = obs.query("survey=='Kokorev24'").set_index("zl")
+    pop = pd.read_csv(d / "populations.csv").query("model=='clusters' and zlo>=4.5 and zhi<=8.5")
+    lum = pd.read_csv(d / "lum.csv")
+    selected = pd.read_csv(out / "selected.csv.gz").query("cat==1 and compact>0").copy()
+    selected["wt"] = selected.weight_volume * selected.compact
+    selected["zlo"] = np.where(selected.h < 5, 4.5, 6.5)
+    current = selected.query("model==7")
+    models = ["BB", "BB + D", "BB + N", "BB + N + D", "A2", "A2 + D", "A2 + N", "A2 + N + D"]
+    results = []
+    for (field, m, z), r in wide.iterrows():
+        t = selected[(selected.field == field) & (selected.model == m) & (selected.zlo == z)]
+        weights = t.groupby("tree").wt.sum()
+        assert len(weights) == r.compact_trees
+        assert r.uv >= r.colour >= r.flux >= r.compact >= 0
+        frac = weights / weights.sum()
+        row = dict(
+            model=models[m],
+            field=field,
+            zlo=z,
+            zhi=z + 2,
+            active=pop.query("zlo==@z and zhi-zlo==2").hosts.item(),
+            uv=r.uv,
+            colour=r.colour,
+            depth=r.flux,
+            compact=r.compact,
+            Kokorev=ref.loc[z, "n"],
+            trees=int(r.compact_trees),
+            top_share=frac.max(),
+            effective_trees=1 / (frac @ frac) if len(t) else np.nan,
+            shortfall=ref.loc[z, "n"] / r.compact if r.compact else np.nan,
+        )
+        if len(t):
+            for key in ("uv", "opt", "B4050", "A1600"):
+                s = t.sort_values(key)
+                row["median_" + key] = np.interp(0.5, s.wt.cumsum() / s.wt.sum(), s[key])
+            row["max_opt"] = t.opt.max()
+        results.append(row)
+    report = pd.DataFrame(results)
+    report.to_csv(out / "selection_summary.csv", index=False)
+    final = report[report.model == models[7]].sort_values(["field", "zlo"])
+    ratio = (final.uv / final.Kokorev).to_numpy()
+    gap = final.shortfall.to_numpy()
+    if len(final) != 4 or final.max_opt.max() >= 0:
+        raise ValueError("The frozen analysis has changed. Review the interpretation before publishing.")
+    ink = "#152F48"
+    blue = "#2466B0"
+    teal = "#008573"
+    amber = "#C75122"
+    violet = "#804B99"
+    grey = "#596F81"
+    pal = [blue, "#6290B8", "#658581", "#528071", amber, violet, teal, ink]
+    # A portable CJK typeface, subset by the PDF backend.
+    with TemporaryDirectory() as fonts, mpl.rc_context(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 11,
+            "pdf.fonttype": 42,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.edgecolor": "#9CADBB",
+            "axes.labelcolor": ink,
+            "text.color": ink,
+            "axes.titlepad": 12,
+            "axes.titlesize": 12,
+            "legend.fontsize": 9.3,
+            "legend.frameon": False,
+            "xtick.color": ink,
+            "ytick.color": ink,
+        }
+    ):
+        path = Path(fonts) / "cjk.ttf"
+        path.write_bytes(fitz.Font("cjk").buffer)
+        zh = FontProperties(fname=str(path))
+        titles = []
+
+        def page(topic, title, sub, n=2):
+            titles.append(title)
+            f, axes = plt.subplots(1, n, figsize=(12, 6.7), squeeze=False)
+            f.subplots_adjust(left=0.095, right=0.962, top=0.734, bottom=0.263, wspace=0.32)
+            f.text(
+                0.053,
+                0.93,
+                f"GC–BH     /     LITTLE RED DOTS                                          {topic}",
+                weight="bold",
+                color=teal,
+                fontsize=10,
+            )
+            f.text(0.945, 0.93, f"{len(titles):02d}    /    07", ha="right", weight="bold", fontsize=10)
+            f.text(0.051, 0.853, title, fontproperties=zh, fontsize=20)
+            f.text(0.053, 0.799, sub, fontproperties=zh, fontsize=11.4, color=grey)
+            for ax in axes.flat:
+                ax.set_axisbelow(True)
+                ax.grid(axis="y", lw=0.65, color="#DFE7ED")
+            return (f, *axes.flat)
+
+        def finish(msg, notes, source):
+            fig.add_artist(
+                Line2D(
+                    [0.053, 0.946], [0.182, 0.182], color="#C5D4DB", lw=0.8, transform=fig.transFigure
+                )
+            )
+            fig.text(0.053, 0.130, msg, fontproperties=zh, fontsize=12.5, color=teal)
+            fig.text(0.053, 0.083, notes, fontproperties=zh, fontsize=10.6)
+            fig.text(0.053, 0.033, source, fontsize=8.6, color=grey)
+            pdf.savefig(fig)
+            plt.close(fig)
+
+        def comparison(ax):
+            for x in obs.itertuples():
+                k = x.survey == "Kokorev24"
+                ax.errorbar(
+                    x.zl + 1,
+                    x.n,
+                    xerr=1,
+                    yerr=[[x.n - x.low], [x.high - x.n]],
+                    fmt="o" if k else "s",
+                    mec=ink,
+                    mfc=ink if k else "white",
+                    color=ink,
+                    ms=6,
+                    capsize=3,
+                    lw=1.1,
+                    label=("Kokorev+24" if k else "Kocevski+25") if x.zl == 4.5 else None,
+                )
+
+        def evolution(ax, fld, stage, c, label):
+            t = fine[(fine.field == fld) & (fine.model == 7)].sort_values("zlo")
+            ax.plot(
+                t.zlo + 0.25,
+                t[stage].where(t[stage] > 0),
+                marker="o" if not fld else "s",
+                ms=5,
+                lw=2,
+                c=c,
+                label=label,
+            )
+
+        def interval(ax, y, x, c):
+            ax.plot([x.p16, x.p84], [y, y], lw=3, c=c, solid_capstyle="round")
+            ax.plot(x["median"], y, "o", c=c, ms=7, mec="white", mew=0.8)
+
+        with PdfPages(out / "LRD_sequence.pdf", metadata={"Title": "GC–BH | 从星团到小红点"}) as pdf:
+            fig, a = page(
+                "HOSTS",
+                "有足够多的星系能在同一时刻点亮极大质量恒星吗？",
+                "用 5,807 棵并合树检验一个假说：年轻星团提供小红点的蓝光，极大质量恒星（EMS）提供红光。每个宿主只计一次。",
+                1,
+            )
+            t = pop.query("zhi-zlo==.5")
+            a.plot(t.zlo + 0.25, t.hosts, "o--", color=grey, label="All active EMS hosts")
+            evolution(a, 0, "uv", blue, "Faint UV hosts")
+            evolution(a, 1, "uv", teal, "Faint UV hosts + field")
+            comparison(a)
+            a.set(
+                yscale="log",
+                ylim=(3e-6, 0.012),
+                xlim=(4.4, 8.6),
+                xlabel="Redshift",
+                ylabel="Comoving density  [cMpc$^{-3}$]",
+            )
+            a.legend(loc="lower left", ncol=5, fontsize=8.9, columnspacing=1.15)
+            finish(
+                f"宿主数量有余量。只要求紫外亮度时，无场星模型的候选数约为观测小红点的 {ratio[0]:.1f} 和 {ratio[1]:.1f} 倍。",
+                "蓝线和绿线只选 -18.5 ≤ M1450 < -16.5 的暗源。黑色观测点已通过小红点筛选，两者的差值代表后续筛选的余量。",
+                "TNG50 + TNG100  |  3 Myr EMS lifetime  |  A2 + nebular emission + dust  |  UV luminosity functions integrated over 2 mag",
+            )
+            fig, a, b = page(
+                "LIGHT SOURCES",
+                "蓝端和红端的光分别来自哪里？",
+                "固定同一批暗源和时刻，先看年轻星团，再加上老星团和 5000 K 的 EMS。右图只统计 EMS 的总辐射功率。",
+            )
+            for j, c, label in [
+                (0, grey, "Young clusters"),
+                (1, teal, "All cluster stars"),
+                (2, blue, "All clusters + EMS"),
+            ]:
+                a.plot(w, base["sed"][j, 1], c=c, lw=2, label=label)
+            a.axvline(5100, c=grey, ls=":", lw=1)
+            a.legend(loc="upper center", ncol=2)
+            a.set(
+                xlabel="Rest wavelength  [Å]",
+                ylabel="Median  Fν / Fν(1450 Å)",
+                ylim=(0, 1.77),
+                title="UV-normalised continuum",
+            )
+            for i, r in lum.iterrows():
+                b.plot([i, i], [r.p16, r.p84], c=blue, lw=5)
+                b.plot(
+                    i,
+                    r["median"],
+                    "o",
+                    c=blue,
+                    mec="white",
+                    ms=8,
+                    label="Median, 16–84%" if not i else None,
+                )
+                b.plot(i, r.maximum, "^", c=ink, ms=8, label="Sample maximum" if not i else None)
+            for j, L in enumerate(pd.read_csv(d / "Red_Eyes.csv").L_erg_s):
+                b.axhline(L, c=amber, ls=["--", ":"][j], label="Red Eyes fits" if j == 0 else None)
+            b.set(
+                xlim=(-0.45, 2.45),
+                xticks=range(3),
+                xticklabels=["Brightest EMS", "30 pc", "Whole host"],
+                yscale="log",
+                ylim=(1e39, 6e43),
+                ylabel="EMS luminosity  [erg s$^{-1}$]",
+                title="How much light is central?",
+            )
+            b.legend(loc="lower right")
+            finish(
+                "加上 EMS 后，5100 Å 相对紫外的光度比从 0.30 增至 0.88。整座星系最亮时接近较暗的 Red Eyes 拟合值。",
+                "投影中心 30 pc 内的样本最大光度为 4.26 × 10^42 erg/s。这里先对视角取平均，不能替代望远镜的紧致度测量。",
+                "5000 K reference hosts  |  4.5 ≤ z < 8.5  |  VENUS Red Eyes central fit values, arXiv 2601.06015",
+            )
+            fig, a, b = page(
+                "STELLAR ATMOSPHERES",
+                "更强的巴耳末跃变能否让整个光学波段变红？",
+                "换谱时保持 EMS 总光度。BB 为 5000 K 黑体，A2 为 7000 K 恒星大气，N 代表星云发射，D 代表尘埃衰减。",
+            )
+            fig.subplots_adjust(wspace=0.44)
+            for m in [0, 4, 6, 7]:
+                a.plot(w, sed["sed"][0, m, :, 1], color=pal[m], lw=2, label=models[m])
+            a.axvline(3646, color=grey, ls=":")
+            a.set(
+                xlabel="Rest wavelength  [Å]",
+                ylabel="Median  Fν / Fν(1450 Å)",
+                ylim=(0.28, 1.8),
+                title="Continuum at fixed EMS power",
+            )
+            a.legend(ncol=2, loc="upper left")
+            for i, m in enumerate([0, 4, 5, 6, 7]):
+                r = stats.loc[0, m, "B4050"]
+                interval(b, 4 - i, r, pal[m])
+                b.text(r.p84 + 0.12, 4 - i, f"{r['median']:.2f}", va="center", size=10)
+            b.axvline(5.1, ls=":", color=amber)
+            b.text(4.93, 3.8, "A2 alone\n5.1", ha="right", va="top", color=amber)
+            b.set(
+                xlim=(0.5, 5.4),
+                ylim=(-0.6, 4.6),
+                yticks=range(5),
+                yticklabels=[models[m] for m in [7, 6, 5, 4, 0]],
+                xlabel="Fν(4050 Å) / Fν(3600 Å)",
+                title="Balmer flux ratio",
+            )
+            finish(
+                "A2 使跃变比从 1.30 增至 2.48，但 4000 Å 以后的连续谱向长波下降。星云连续谱又填平了大部分跃变。",
+                "右图是同一批宿主的中位数和 16–84 分位。5.1 对应一颗 A2 恒星，整座星系还有普通恒星贡献的蓝光。",
+                "Martins et al. (2020), Fig. 2, digitised A2  |  Chisholm et al. (2026)  |  No field stars  |  Discrete nebular lines excluded here",
+            )
+            fig, a, b = page(
+                "PHOTOMETRY",
+                "星云能让望远镜看到更亮的红端吗？",
+                "左图比较同一时刻的 F444W 星等变化，负值表示更亮。右图用 F150W 归一化，比较红端相对于紫外的强度。",
+                2,
+            )
+            fig.subplots_adjust(left=0.128)
+            for m in range(8):
+                interval(a, 7 - m, stats.loc[0, m, "dm444"], pal[m])
+            a.axvline(0, color=grey, ls=":")
+            a.set(
+                yticks=range(8),
+                yticklabels=models[::-1],
+                xlabel="ΔF444W relative to BB  [AB mag]",
+                title="Brightness change   /   4.5 ≤ z < 8.5",
+            )
+            mid = pd.read_csv(LRD / "midis.csv")[
+                [f"F{x}" for x in [115, 150, 200, 277, 356, 444]]
+            ].values
+            mid = mid / mid[:, 1, None]
+            for j, y in enumerate(mid):
+                b.plot(
+                    range(6),
+                    y,
+                    "o-",
+                    ms=3,
+                    color="#AA9380",
+                    alpha=0.53,
+                    lw=1,
+                    label="MIDIS" if not j else None,
+                )
+            for m in [0, 4, 7]:
+                b.plot(
+                    range(6), sed["bands"][0, m, :, 1], "o-", color=pal[m], lw=2, ms=4, label=models[m]
+                )
+            b.set(
+                yscale="log",
+                ylim=(0.31, 9),
+                xticks=range(6),
+                xticklabels=["F115", "F150", "F200", "F277", "F356", "F444"],
+                xlabel="NIRCam band",
+                ylabel="Flux density / F150W",
+                title="Broadband colours   /   6 < z < 8.5",
+            )
+            b.legend(ncol=2, loc="upper left")
+            finish(
+                "完整模型使 F444W 增亮 0.84 等，通量约翻倍。F444W/F150W 从 1.20 升至 1.91，仍低于六个 MIDIS 源的 4.15。",
+                "加入星云的宽带测光含发射线。右图的模型样本和 MIDIS 选择不同，只用于比较光谱形状。两图均固定原暗源样本。",
+                "No field stars  |  BC03 ionising budget + Cloudy 25  |  SMC Bar screen with an extrapolated IRX–mass relation  |  MIDIS, arXiv 2612.17552",
+            )
+            fig, a, b = page(
+                "SELECTION",
+                "哪些条件筛掉了最多候选体？",
+                "每个模型重新选源。先选紫外暗源，再依次要求小红点颜色、F444W 亮于 27.7 等、大小孔径通量比低于 1.7。",
+            )
+            for ax, z in [(a, 4.5), (b, 6.5)]:
+                target = ref.loc[z, "n"]
+                ax.axhline(target, c=grey, ls=":", label="Kokorev+24")
+                for fld, m, c, ls, label in [
+                    (0, 4, amber, "--", "A2 only"),
+                    (0, 7, blue, "-", "A2 + N + D"),
+                    (1, 7, teal, "-", "A2 + N + D + field"),
+                ]:
+                    x = wide.loc[fld, m, z][["uv", "colour", "flux", "compact"]].to_numpy(float)
+                    ax.plot(
+                        range(4),
+                        np.where(x > 0, x, np.nan),
+                        marker="s" if fld else "o",
+                        color=c,
+                        ls=ls,
+                        lw=2,
+                        ms=6,
+                        label=label,
+                    )
+                ax.text(2.48, 4.6e-9, "A2 only: zero after depth cut", color=amber, ha="center", size=9)
+                ax.set(
+                    xticks=range(4),
+                    xticklabels=["UV", "+ colour", "+ depth", "+ size"],
+                    xlim=(-0.2, 3.35),
+                    ylim=(2e-9, 1.2e-3),
+                    yscale="log",
+                    title=f"{z} ≤ z < {z+2}",
+                )
+            a.set_ylabel("Number density  [cMpc$^{-3}$]")
+            a.legend(loc="lower left", fontsize=8.7)
+            finish(
+                "高红移时，单用 A2 通过颜色筛选的丰度达到观测量级，但无一通过亮度门槛。加上星云和尘埃后，颜色成为主要损失。",
+                "低红移无场星的完整模型中，通过亮度筛选后还有约 96% 的加权丰度被尺寸条件筛掉。绿色曲线单独加入场星，再做相同筛选。",
+                "Kokorev et al. (2024) colours  |  F444W aperture diameters 0.4″ and 0.2″  |  Gaussian PSF, FWHM 0.145″  |  128 viewing directions",
+            )
+            fig, a, b = page(
+                "SPECTRAL TEST",
+                "通过测光筛选，连续谱就真的呈 V 形吗？",
+                "用 Fλ ∝ λ^β 描述连续谱。β 小于 0 表示朝长波方向下降。理想的小红点左侧紫外下降，右侧光学上升。",
+            )
+            for ax, fld, title in [(a, 0, "Clusters + EMS"), (b, 1, "Clusters + EMS + field")]:
+                ax.fill_between([-2.8, -0.37], 0, 1.35, color=teal, alpha=0.12)
+                ax.text(-1.6, 0.61, "LRD slope cuts", ha="center", color=teal)
+                ax.axhline(0, ls=":", color=teal)
+                for z, c, mk in [(4.5, blue, "o"), (6.5, amber, "^")]:
+                    sub = current[(current.field == fld) & (current.zlo == z)]
+                    ax.scatter(
+                        sub.uv,
+                        sub.opt,
+                        s=14 + 80 * np.sqrt(sub.wt / sub.wt.max()),
+                        alpha=0.62,
+                        c=c,
+                        marker=mk,
+                        lw=0.3,
+                        edgecolor="white",
+                        label=f"{z} ≤ z < {z+2}",
+                    )
+                ax.set(
+                    xlim=(-3.25, 0.1),
+                    ylim=(-2.85, 1.35),
+                    xlabel=r"$\beta_{\rm UV}$   (1500–2500 Å)",
+                    title=title,
+                )
+                ax.legend(loc="lower right", ncol=2)
+            a.set_ylabel(r"$\beta_{\rm opt}$   (4000–7000 Å)")
+            finish(
+                "完整模型中，最终入选对象的紫外斜率大多合理，但两种场星处理下的光学斜率全为负。没有代表时刻落入绿色区域。",
+                "每个点是一个通过筛选的时段，大小随加权贡献增加。同一宿主可能出现多次。绿色区域只表示斜率条件，不代表全部观测选择。",
+                "Kocevski et al. (2025) slope cuts as a reference  |  Model continuum fits exclude discrete emission lines  |  A2 + N + D",
+            )
+            fig, a, b = page(
+                "ABUNDANCE",
+                "最终能解释多少小红点？",
+                "左图比较所有测光条件都通过后的丰度。右图按并合树的贡献从大到小排序，检查结论是否由少数宿主支配。",
+            )
+            comparison(a)
+            for fld, c, label in [(0, blue, "No field"), (1, teal, "With field")]:
+                evolution(a, fld, "compact", c, label)
+                for z, ls in [(4.5, "-"), (6.5, "--")]:
+                    sub = (
+                        current[(current.field == fld) & (current.zlo == z)]
+                        .groupby("tree")
+                        .wt.sum()
+                        .sort_values(ascending=False)
+                    )
+                    b.plot(
+                        np.arange(1, len(sub) + 1),
+                        100 * sub.cumsum() / sub.sum(),
+                        ls=ls,
+                        color=c,
+                        lw=2,
+                        marker="o",
+                        ms=3,
+                        label=f"{label}, z ≈ {z+1}",
+                    )
+            a.set(
+                yscale="log",
+                ylim=(3e-11, 5e-4),
+                xlim=(4.4, 8.6),
+                xlabel="Redshift",
+                ylabel="Photometric density  [cMpc$^{-3}$]",
+                title="After all photometric cuts",
+            )
+            a.legend(ncol=2, loc="lower center")
+            b.set(
+                xscale="log",
+                xticks=[1, 2, 5, 10, 20, 40],
+                xticklabels=["1", "2", "5", "10", "20", "40"],
+                ylim=(0, 104),
+                xlabel="Number of leading merger trees",
+                ylabel="Cumulative share  [%]",
+                title="Contribution by merger tree",
+            )
+            b.legend(loc="lower right")
+            finish(
+                f"无场星时，两个红移箱的丰度分别低约 {gap[0]:,.0f} 和 {gap[1]:.0f} 倍。加入场星后，差距变为 {gap[2]:.0f} 和 {gap[3]:.0f} 倍，仍无法解释总体丰度。",
+                "高红移含场星样本中，一棵树贡献约 78%。折线缺口表示零入选，不能当成上限。当前结果不足以确定丰度演化的方向。",
+                "A2 + N + D  |  Comparisons use Kokorev central values in two broad bins  |  Kocevski uses different cuts  |  No slope cut applied to the counts",
+            )
+        with fitz.open(out / "LRD_sequence.pdf") as doc:
+            doc.set_toc([[1, f"{j:02d}  {title}", j] for j, title in enumerate(titles, 1)])
+            doc.saveIncr()
+    print(f'{len(titles)} figures in {out / "LRD_sequence.pdf"}')
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Kong et al. 2027b: QSO1 dynamics, LRD selections, luminosity functions and archived EMS experiments."
+        description="Kong et al. 2027b: QSO1 dynamics, LRD physics and selection."
     )
     parser.add_argument("--out_dir", type=Path, help="Model output directory.")
     parser.add_argument(
@@ -6112,9 +3554,7 @@ def main():
         default=None,
         help="Output plot directory. Default: <out_dir>/_plots_Kong+2027b.",
     )
-    parser.add_argument(
-        "--weights", type=Path, help="Descendant weights CSV for a probability sample"
-    )
+    parser.add_argument("--weights", type=Path, help="Descendant weights CSV for a probability sample")
     parser.add_argument("--tree-dir", type=Path)
     parser.add_argument("--uv-library", choices=["bc03", "fsps"], default="bc03")
     mode = parser.add_mutually_exclusive_group()
@@ -6126,42 +3566,24 @@ def main():
     )
     parser.add_argument(
         "--suite",
-        choices=[
-            "run",
-            "reference",
-            "paper",
-            "lrd",
-            "populations",
-            "temperature",
-            "progress",
-            "history",
-            "paired",
-            "profiles",
-            "catalog",
-        ],
-        help="Default: run with --out_dir, otherwise reference (paper + LRD).",
+        choices=["lrd", "atlas", "physics", "run", "paper", "profiles", "catalog", "reference"],
+        help="Default: seven LRD figures. atlas and physics alias lrd. --out_dir selects run.",
     )
     parser.add_argument(
         "--input-dir",
         type=Path,
-        help="Extracted archive, profile directory or reduced LRD tables for the chosen suite.",
+        help="Original 5000 K archive input folder for recompute, or profile tables",
     )
-    parser.add_argument(
-        "--events",
-        type=Path,
-        help="LRD event tables to reduce. Defaults to data/lrd/events.",
-    )
-    parser.add_argument("--obs", type=Path, help="Optional observational CSV for lrd.")
     parser.add_argument("--halo", type=int, help="Halo for the DM check.")
     parser.add_argument(
         "--recompute",
         action="store_true",
-        help="Recompute progress photometry from birth, intervals and bands.",
+        help="Recompute the LRD controls using the original archived inputs.",
     )
     parser.add_argument(
         "--ssp-fits",
         type=Path,
-        help="Rebuild progress bands from the original BC03/MILES FITS grid.",
+        help="BAGPIPES stellar FITS grid alongside the Cloudy grids.",
     )
     parser.add_argument(
         "--catalogue-root",
@@ -6170,58 +3592,35 @@ def main():
         help="Directory containing target_manifest_dark.csv and targets_z0_dark.json.",
     )
     args = parser.parse_args()
-    suite = args.suite or ("run" if args.out_dir else "reference")
-    if args.obs and suite not in ("lrd", "reference"):
-        parser.error("--obs is for the LRD comparison only")
+    suite = args.suite or ("run" if args.out_dir else "lrd")
     if args.halo is not None and suite != "profiles":
         parser.error("--halo requires --suite profiles")
-    if suite == "temperature":
-        temperature_run(args)
-        return None
-    if suite == "populations":
-        populations(args)
-        return None
+    if suite in ("lrd", "atlas", "physics", "reference"):
+        if args.out_dir or args.population_only or args.rotation_only:
+            parser.error("Use run for simulation outputs")
+        if (args.input_dir or args.ssp_fits) and not args.recompute:
+            parser.error("Use --recompute to override archived inputs")
+        return physics_run(args)
+    if args.recompute or args.ssp_fits:
+        parser.error("Use --suite lrd to recompute photometry")
     if suite == "run":
-        if args.input_dir or args.events or args.recompute or args.ssp_fits:
-            parser.error("Archive options cannot be used with --out_dir")
-        if not args.out_dir:
-            parser.error("run requires --out_dir")
+        if args.input_dir or not args.out_dir:
+            parser.error("run requires --out_dir and no --input-dir")
         return args
     if args.out_dir or args.population_only or args.rotation_only:
         parser.error("Use --out_dir and run modes only with --suite run")
-    if suite in ("paired", "history", "progress", "profiles") and not args.input_dir:
-        parser.error(f"{suite} needs --input-dir")
-    if (args.recompute or args.ssp_fits) and suite != "progress":
-        parser.error("Photometry options require --suite progress")
-    if args.events and (suite not in ("lrd", "reference") or args.input_dir):
-        parser.error("Choose LRD events or reduced tables, not both")
-    if args.input_dir and suite in ("paper", "catalog", "reference"):
-        parser.error("Select one archive suite or lrd for --input-dir")
-    out = args.plot_dir or Path("_plots_Kong+2027b") / suite
-    out.mkdir(parents=True, exist_ok=True)
-    if suite in ("reference", "paper"):
-        with mpl.rc_context():
-            paper_figures(out)
-    if suite in ("reference", "lrd", "catalog"):
-        obs = args.obs or out / "obs.csv"
-        if not args.obs:
-            build_catalog(obs)
-        if suite != "catalog":
-            tables = args.input_dir or out / "tables"
-            if not args.input_dir:
-                reduce_events(args.events or LRD / "events", tables)
-            lrd_figures(tables, out, obs)
-    if suite == "profiles":
-        check_dm(args.input_dir, args.halo, out)
-        Scan(source=args.input_dir, output=out / "rankings")
-        kinematics(args.input_dir, out)
-    if suite == "paired":
-        paired_hosts(args.input_dir, out)
-    if suite == "history":
-        history_figures(args.input_dir, out)
-    if suite == "progress":
-        progress(args.input_dir, out, args.recompute, args.ssp_fits)
-    print("Figures and tables:", out.resolve())
+    if (args.input_dir is not None)!=(suite=="profiles"):
+        parser.error("--input-dir is required for profiles and otherwise only valid with --recompute")
+    out=args.plot_dir or Path("_plots_Kong+2027b")/suite
+    out.mkdir(exist_ok=True,parents=True)
+    if suite=="paper":
+        paper_figures(out)
+    if suite=="catalog":
+        build_catalog(out/"obs.csv")
+    if suite=="profiles":
+        check_dm(args.input_dir,args.halo,out)
+        Scan(source=args.input_dir,output=out/"rankings")
+        kinematics(args.input_dir,out)
     return None
 
 
@@ -6494,4 +3893,3 @@ if __name__ == "__main__":
         print("Fig. 04 assembly panels: " + ", ".join(f"{history['suite_label']} halo_id_z0={int(history['halo_id_z0'])} log10M_h,cat(z=7)={float(history['catalogue_log10_halo_mass']):.4f} raw-MPB-log10M_h(z=7)={float(history['main']['endpoint_log10_halo_mass']):.4f} N_sat={int(history['n_satellites'])}" for history in selection["histories"]))
         if selection["rejected"]:
             print("Fig. 04 discarded comparison candidates: " + ", ".join(str(item["halo_id_z0"]) for item in selection["rejected"]))
-
