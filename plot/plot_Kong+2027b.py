@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Kong et al. 2027b. Seven LRD figures from a common, frozen experiment.
+Kong et al. 2027b. Eleven 10x EMS figures or seven baseline figures from a common, frozen experiment.
 Run without arguments or with --suite lrd. Use --out_dir RUN for simulation diagnostics.
 Author: Chuizheng Kong
 Date:   2026-12-17
@@ -54,14 +54,23 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from config import *
-from evo import STAT_SUNK_GC, read_haloevo_mpb  # noqa: E402
-from run import (  # noqa: E402
-    VALID_EVOLUTION_STATUS,
-    _interpolate_mpb_logmh_at_redshift,
-    _mpb_branch_id,
-    _read_full_tree_numeric,
-)
+try:
+    from config import *
+    from evo import STAT_SUNK_GC, read_haloevo_mpb  # noqa: E402
+    from run import (  # noqa: E402
+        VALID_EVOLUTION_STATUS,
+        _interpolate_mpb_logmh_at_redshift,
+        _mpb_branch_id,
+        _read_full_tree_numeric,
+    )
+    
+except ModuleNotFoundError as exc:
+    # archived LRD plots only use the supplied photometry
+    if exc.name != "colossus" or __name__ != "__main__" or any(
+        x.startswith(("--recompute", "--out_dir", "--suite=run", "--suite=paper", "--suite=profiles"))
+        or x in ("run", "paper", "profiles") for x in sys.argv
+    ):
+        raise
 
 DATA_ROOT = PROJECT_ROOT / "data"
 FSPS_ROOT = PROJECT_ROOT / "FSPS"
@@ -3073,8 +3082,13 @@ def physics_project(root, d, out):
 
 def physics_run(args):
     root = args.input_dir or Path("input")
-    d = PROJECT_ROOT / "data/physics"
-    out = args.plot_dir or Path("LRD_sequence")
+    Boost = args.ems_boost
+    if Boost is None:
+        Boost = 10 if (DATA_ROOT / "x10").is_dir() and not args.recompute else 1
+    if Boost == 10 and args.recompute:
+        raise ValueError("Use the archived 10x photometry. --recompute supports only the 1x experiment.")
+    d = DATA_ROOT / ("x10" if Boost == 10 else "physics")
+    out = args.plot_dir or Path("LRD_EMS10" if Boost == 10 else "LRD_sequence")
     out.mkdir(parents=True, exist_ok=True)
     if args.recompute:
         if not args.ssp_fits:
@@ -3095,11 +3109,67 @@ def physics_run(args):
         for name in ["matched.npz", "matched.csv", "selected.csv.gz", "density.csv"]:
             if (out / name).resolve() != (d / name).resolve():
                 shutil.copyfile(d / name, out / name)
-    lrd_sequence(out)
+    lrd_sequence(out, Boost=Boost)
 
 
-def lrd_sequence(out):
-    """Render the seven non-overlapping questions in the current EMS study."""
+def LuminosityFunctions(*, out):
+    """Compute both LFs from the same compact BB + nebular + dust sample."""
+    from scipy.stats import chi2
+
+    folder = DATA_ROOT / "lf"
+    sources = pd.read_csv(folder / "LFinput.csv.gz")
+    observed = pd.read_csv(folder / "K24_LF.csv")
+    published = pd.read_csv(DATA_ROOT / "lrd/obs.csv").query("survey=='Kokorev24' and type=='UV'")
+    volumes = np.loadtxt(folder / "volume.txt")
+    assert (sources.model.eq(3) & sources.field.eq(0)).all()
+    np.testing.assert_allclose(sources.M1450, sources.uvCheck, atol=1e-6)
+    scale = np.log10(4*np.pi*(3.08567758149e19)**2*3631e-23*2.99792458e18/5100)
+    pivots = np.array([27620, 35680, 44040])
+    for data in (sources, observed):
+        wave = 5100*(1+data.z.to_numpy())
+        i = (wave > pivots[1]).astype(int)
+        frac = np.log(wave/pivots[i])/np.log(pivots[i+1]/pivots[i])
+        mag = data[["m277", "m356", "m444"]].to_numpy()
+        j = np.arange(len(i))
+        data["proxy"] = scale - .4*((1-frac)*mag[j,i]+frac*mag[j,i+1])
+    sources["continuum"] = scale - .4*sources.M5100
+    rows = []
+    for h, lo in [(1,4.5),(5,6.5)]:
+        dv = volumes[h+4]-volumes[h]
+        volume = dv*(np.pi/10800)**2*638.5/3
+        group = sources.query("@h <= h < @h + 4").copy()
+        group["density"] = group.weight_volume*group.compact/dv
+        sample = observed.query("@lo <= z < @lo + 2")
+        for x in published[published.zl==lo].itertuples():
+            rows.append(["UV",lo,"K24",x.x,1,x.phi,x.low,x.high,x.limit,np.nan])
+        for band, edges in [("UV",np.arange(-20.5,-15.5)),("optical",np.arange(42.5,45.5,.5))]:
+            width = edges[1]-edges[0]
+            if band=="optical":
+                counts = np.histogram(sample.proxy,edges)[0]
+                assert counts.sum()==len(sample)
+                for left,n in zip(edges,counts):
+                    err = chi2.ppf([.158655,.841345],[2*n,2*n+2])/(2*volume*width)
+                    rows.append([band,lo,"K24",left+width/2,width,n/(volume*width),*err,"",np.nan])
+            for boost in [1,3,10]:
+                selected = group[group.factor==boost]
+                for key in (["M1450"] if band=="UV" else ["proxy","continuum"]):
+                    label = f"EMS{boost}" + ("_cont" if key=="continuum" else "")
+                    assigned = 0.
+                    for left in edges[:-1]:
+                        block = selected[(selected[key]>=left)&(selected[key]<left+width)]
+                        weights = block.groupby("tree").density.sum()
+                        total = weights.sum()
+                        assigned += total
+                        neff = total**2/(weights@weights) if total else 0.
+                        rows.append([band,lo,label,left+width/2,width,total/width,np.nan,np.nan,"",neff])
+                    np.testing.assert_allclose(assigned,selected.density.sum(),atol=1e-18)
+    table = pd.DataFrame(rows,columns="band zlo series x width phi lower upper limit Neff".split())
+    table.to_csv(out/"luminosity_functions.csv",index=False)
+    return table
+
+
+def lrd_sequence(out, *, Boost=1):
+    """Render the selected EMS experiment and its matched controls."""
     import fitz
     from matplotlib.font_manager import FontProperties
 
@@ -3107,7 +3177,11 @@ def lrd_sequence(out):
     sed = dict(np.load(out / "matched.npz"))
     base = dict(np.load(d / "sed.npz"))
     np.testing.assert_array_equal(base["wave"], sed["wave"])
-    np.testing.assert_allclose(base["sed"][2, 1], sed["sed"][0, 0, :, 1], rtol=1.0e-7)
+    if Boost == 10:
+        base["sed"][2, 1] = sed["sed"][0, 0, :, 1]
+        np.testing.assert_allclose(sed["sed"][0, 0, np.searchsorted(sed["wave"], 5100), 1], 5.92202, rtol=1.e-5)
+    else:
+        np.testing.assert_allclose(base["sed"][2, 1], sed["sed"][0, 0, :, 1], rtol=1.0e-7)
     w = sed["wave"]
     stats = pd.read_csv(out / "matched.csv").set_index(["field", "model", "key"])
     densities = pd.read_csv(out / "density.csv").query("sample=='faint'")
@@ -3117,6 +3191,7 @@ def lrd_sequence(out):
     ref = obs.query("survey=='Kokorev24'").set_index("zl")
     pop = pd.read_csv(d / "populations.csv").query("model=='clusters' and zlo>=4.5 and zhi<=8.5")
     lum = pd.read_csv(d / "lum.csv")
+    lum[["p16", "median", "p84", "maximum"]] *= Boost
     selected = pd.read_csv(out / "selected.csv.gz").query("cat==1 and compact>0").copy()
     selected["wt"] = selected.weight_volume * selected.compact
     selected["zlo"] = np.where(selected.h < 5, 4.5, 6.5)
@@ -3156,6 +3231,8 @@ def lrd_sequence(out):
     final = report[report.model == models[7]].sort_values(["field", "zlo"])
     ratio = (final.uv / final.Kokorev).to_numpy()
     gap = final.shortfall.to_numpy()
+    def caption(original, updated):
+        return updated if Boost == 10 else original
     if len(final) != 4 or final.max_opt.max() >= 0:
         raise ValueError("The frozen analysis has changed. Review the interpretation before publishing.")
     ink = "#152F48"
@@ -3196,12 +3273,12 @@ def lrd_sequence(out):
             f.text(
                 0.053,
                 0.93,
-                f"GC–BH     /     LITTLE RED DOTS                                          {topic}",
+                f"GC–BH     /     LITTLE RED DOTS         {Boost}× EMS                       {topic}",
                 weight="bold",
                 color=teal,
                 fontsize=10,
             )
-            f.text(0.945, 0.93, f"{len(titles):02d}    /    07", ha="right", weight="bold", fontsize=10)
+            f.text(0.945, 0.93, f"{len(titles):02d}    /    {11 if Boost == 10 else 7:02d}", ha="right", weight="bold", fontsize=10)
             f.text(0.051, 0.853, title, fontproperties=zh, fontsize=20)
             f.text(0.053, 0.799, sub, fontproperties=zh, fontsize=11.4, color=grey)
             for ax in axes.flat:
@@ -3259,7 +3336,7 @@ def lrd_sequence(out):
             fig, a = page(
                 "HOSTS",
                 "有足够多的星系能在同一时刻点亮极大质量恒星吗？",
-                "用 5,807 棵并合树检验一个假说：年轻星团提供小红点的蓝光，极大质量恒星（EMS）提供红光。每个宿主只计一次。",
+                caption("用 5,807 棵并合树检验一个假说：年轻星团提供小红点的蓝光，极大质量恒星（EMS）提供红光。每个宿主只计一次。", "5,807 棵并合树中，仅把存活碰撞产物的光度提高到 10 倍。寿命仍为 3 Myr，宿主数量和并合历史不变。"),
                 1,
             )
             t = pop.query("zhi-zlo==.5")
@@ -3296,7 +3373,7 @@ def lrd_sequence(out):
             a.set(
                 xlabel="Rest wavelength  [Å]",
                 ylabel="Median  Fν / Fν(1450 Å)",
-                ylim=(0, 1.77),
+                ylim=(0, 11.5 if Boost == 10 else 1.77),
                 title="UV-normalised continuum",
             )
             for i, r in lum.iterrows():
@@ -3318,14 +3395,14 @@ def lrd_sequence(out):
                 xticks=range(3),
                 xticklabels=["Brightest EMS", "30 pc", "Whole host"],
                 yscale="log",
-                ylim=(1e39, 6e43),
+                ylim=(1e39, 3e44 if Boost == 10 else 6e43),
                 ylabel="EMS luminosity  [erg s$^{-1}$]",
                 title="How much light is central?",
             )
             b.legend(loc="lower right")
             finish(
-                "加上 EMS 后，5100 Å 相对紫外的光度比从 0.30 增至 0.88。整座星系最亮时接近较暗的 Red Eyes 拟合值。",
-                "投影中心 30 pc 内的样本最大光度为 4.26 × 10^42 erg/s。这里先对视角取平均，不能替代望远镜的紧致度测量。",
+                caption("加上 EMS 后，5100 Å 相对紫外的光度比从 0.30 增至 0.88。整座星系最亮时接近较暗的 Red Eyes 拟合值。", "加入增亮的 EMS 后，5100 Å 与 1450 Å 的通量密度比从 0.30 增至 5.92。"),
+                caption("投影中心 30 pc 内的样本最大光度为 4.26 × 10^42 erg/s。这里先对视角取平均，不能替代望远镜的紧致度测量。", "投影中心 30 pc 内，EMS 总光度的最大值达 4.26 × 10^43 erg/s，中位数仅 4.37 × 10^41 erg/s。"),
                 "5000 K reference hosts  |  4.5 ≤ z < 8.5  |  VENUS Red Eyes central fit values, arXiv 2601.06015",
             )
             fig, a, b = page(
@@ -3340,7 +3417,7 @@ def lrd_sequence(out):
             a.set(
                 xlabel="Rest wavelength  [Å]",
                 ylabel="Median  Fν / Fν(1450 Å)",
-                ylim=(0.28, 1.8),
+                ylim=(0.28, 11 if Boost == 10 else 1.8),
                 title="Continuum at fixed EMS power",
             )
             a.legend(ncol=2, loc="upper left")
@@ -3359,7 +3436,7 @@ def lrd_sequence(out):
                 title="Balmer flux ratio",
             )
             finish(
-                "A2 使跃变比从 1.30 增至 2.48，但 4000 Å 以后的连续谱向长波下降。星云连续谱又填平了大部分跃变。",
+                caption("A2 使跃变比从 1.30 增至 2.48，但 4000 Å 以后的连续谱向长波下降。星云连续谱又填平了大部分跃变。", "换用 A2 后，巴耳末跃变比从 1.60 增至 4.42。再加入星云发射与尘埃后降至 3.39。"),
                 "右图是同一批宿主的中位数和 16–84 分位。5.1 对应一颗 A2 恒星，整座星系还有普通恒星贡献的蓝光。",
                 "Martins et al. (2020), Fig. 2, digitised A2  |  Chisholm et al. (2026)  |  No field stars  |  Discrete nebular lines excluded here",
             )
@@ -3376,7 +3453,7 @@ def lrd_sequence(out):
             a.set(
                 yticks=range(8),
                 yticklabels=models[::-1],
-                xlabel="ΔF444W relative to BB  [AB mag]",
+                xlabel="ΔF444W relative to 1× BB  [AB mag]",
                 title="Brightness change   /   4.5 ≤ z < 8.5",
             )
             mid = pd.read_csv(LRD / "midis.csv")[
@@ -3400,7 +3477,7 @@ def lrd_sequence(out):
                 )
             b.set(
                 yscale="log",
-                ylim=(0.31, 9),
+                ylim=(0.31, 17 if Boost == 10 else 9),
                 xticks=range(6),
                 xticklabels=["F115", "F150", "F200", "F277", "F356", "F444"],
                 xlabel="NIRCam band",
@@ -3409,7 +3486,7 @@ def lrd_sequence(out):
             )
             b.legend(ncol=2, loc="upper left")
             finish(
-                "完整模型使 F444W 增亮 0.84 等，通量约翻倍。F444W/F150W 从 1.20 升至 1.91，仍低于六个 MIDIS 源的 4.15。",
+                caption("完整模型使 F444W 增亮 0.84 等，通量约翻倍。F444W/F150W 从 1.20 升至 1.91，仍低于六个 MIDIS 源的 4.15。", "相对原始 1 倍黑体，10 倍 A2 加星云和尘埃使 F444W 增亮 2.38 等。其 F444W/F150W 中位数为 7.31。"),
                 "加入星云的宽带测光含发射线。右图的模型样本和 MIDIS 选择不同，只用于比较光谱形状。两图均固定原暗源样本。",
                 "No field stars  |  BC03 ionising budget + Cloudy 25  |  SMC Bar screen with an extrapolated IRX–mass relation  |  MIDIS, arXiv 2612.17552",
             )
@@ -3437,20 +3514,21 @@ def lrd_sequence(out):
                         ms=6,
                         label=label,
                     )
-                ax.text(2.48, 4.6e-9, "A2 only: zero after depth cut", color=amber, ha="center", size=9)
+                if Boost == 1:
+                    ax.text(2.48, 4.6e-9, "A2 only: zero after depth cut", color=amber, ha="center", size=9)
                 ax.set(
                     xticks=range(4),
                     xticklabels=["UV", "+ colour", "+ depth", "+ size"],
                     xlim=(-0.2, 3.35),
-                    ylim=(2e-9, 1.2e-3),
+                    ylim=(1.5e-6 if Boost == 10 else 2e-9, 1.2e-3),
                     yscale="log",
                     title=f"{z} ≤ z < {z+2}",
                 )
             a.set_ylabel("Number density  [cMpc$^{-3}$]")
             a.legend(loc="lower left", fontsize=8.7)
             finish(
-                "高红移时，单用 A2 通过颜色筛选的丰度达到观测量级，但无一通过亮度门槛。加上星云和尘埃后，颜色成为主要损失。",
-                "低红移无场星的完整模型中，通过亮度筛选后还有约 96% 的加权丰度被尺寸条件筛掉。绿色曲线单独加入场星，再做相同筛选。",
+                caption("高红移时，单用 A2 通过颜色筛选的丰度达到观测量级，但无一通过亮度门槛。加上星云和尘埃后，颜色成为主要损失。", "两个红移箱中，A2 单独使用时都有候选通过亮度与尺寸筛选。高红移时，加入场星后亮度筛选损失更大。"),
+                caption("低红移无场星的完整模型中，通过亮度筛选后还有约 96% 的加权丰度被尺寸条件筛掉。绿色曲线单独加入场星，再做相同筛选。", "在低红移的 A2 + N + D 无场星样本中，尺寸筛选又去掉了约 71% 的加权丰度。"),
                 "Kokorev et al. (2024) colours  |  F444W aperture diameters 0.4″ and 0.2″  |  Gaussian PSF, FWHM 0.145″  |  128 viewing directions",
             )
             fig, a, b = page(
@@ -3481,16 +3559,16 @@ def lrd_sequence(out):
                     xlabel=r"$\beta_{\rm UV}$   (1500–2500 Å)",
                     title=title,
                 )
-                ax.legend(loc="lower right", ncol=2)
+                ax.legend(loc="center right" if Boost == 10 else "lower right", ncol=2)
             a.set_ylabel(r"$\beta_{\rm opt}$   (4000–7000 Å)")
             finish(
-                "完整模型中，最终入选对象的紫外斜率大多合理，但两种场星处理下的光学斜率全为负。没有代表时刻落入绿色区域。",
+                caption("完整模型中，最终入选对象的紫外斜率大多合理，但两种场星处理下的光学斜率全为负。没有代表时刻落入绿色区域。", "A2 加星云和尘埃的候选体均未通过光学斜率条件。图 8 和图 9 的联合检验使用能产生 V 形连续谱的黑体模型。"),
                 "每个点是一个通过筛选的时段，大小随加权贡献增加。同一宿主可能出现多次。绿色区域只表示斜率条件，不代表全部观测选择。",
                 "Kocevski et al. (2025) slope cuts as a reference  |  Model continuum fits exclude discrete emission lines  |  A2 + N + D",
             )
             fig, a, b = page(
                 "ABUNDANCE",
-                "最终能解释多少小红点？",
+                caption("最终能解释多少小红点？", "A2 模型有多少候选体通过测光筛选？"),
                 "左图比较所有测光条件都通过后的丰度。右图按并合树的贡献从大到小排序，检查结论是否由少数宿主支配。",
             )
             comparison(a)
@@ -3509,13 +3587,13 @@ def lrd_sequence(out):
                         ls=ls,
                         color=c,
                         lw=2,
-                        marker="o",
+                        marker=None if Boost == 10 else "o",
                         ms=3,
                         label=f"{label}, z ≈ {z+1}",
                     )
             a.set(
                 yscale="log",
-                ylim=(3e-11, 5e-4),
+                ylim=(1e-6 if Boost == 10 else 3e-11, 5e-4),
                 xlim=(4.4, 8.6),
                 xlabel="Redshift",
                 ylabel="Photometric density  [cMpc$^{-3}$]",
@@ -3524,8 +3602,8 @@ def lrd_sequence(out):
             a.legend(ncol=2, loc="lower center")
             b.set(
                 xscale="log",
-                xticks=[1, 2, 5, 10, 20, 40],
-                xticklabels=["1", "2", "5", "10", "20", "40"],
+                xticks=[1, 3, 10, 30, 100, 300, 700] if Boost==10 else [1, 2, 5, 10, 20, 40],
+                xticklabels=["1", "3", "10", "30", "100", "300", "700"] if Boost==10 else ["1", "2", "5", "10", "20", "40"],
                 ylim=(0, 104),
                 xlabel="Number of leading merger trees",
                 ylabel="Cumulative share  [%]",
@@ -3533,10 +3611,142 @@ def lrd_sequence(out):
             )
             b.legend(loc="lower right")
             finish(
-                f"无场星时，两个红移箱的丰度分别低约 {gap[0]:,.0f} 和 {gap[1]:.0f} 倍。加入场星后，差距变为 {gap[2]:.0f} 和 {gap[3]:.0f} 倍，仍无法解释总体丰度。",
-                "高红移含场星样本中，一棵树贡献约 78%。折线缺口表示零入选，不能当成上限。当前结果不足以确定丰度演化的方向。",
+                caption(f"无场星时，两个红移箱的丰度分别低约 {gap[0]:,.0f} 和 {gap[1]:.0f} 倍。加入场星后，差距变为 {gap[2]:.0f} 和 {gap[3]:.0f} 倍，仍无法解释总体丰度。", "A2 加星云和尘埃后，两个红移箱的测光丰度约为 Kokorev 中心值的 56% 和 52%。图 6 表明它们均未通过斜率筛选。"),
+                caption("高红移含场星样本中，一棵树贡献约 78%。折线缺口表示零入选，不能当成上限。当前结果不足以确定丰度演化的方向。", "高红移含场星样本的贡献来自数百棵树。此处只统计测光与紧致度，下一图将同时要求 V 形连续谱和宿主匹配。"),
                 "A2 + N + D  |  Comparisons use Kokorev central values in two broad bins  |  Kocevski uses different cuts  |  No slope cut applied to the counts",
             )
+            if Boost == 10:
+                # the two statistics use identical visibility and host masks
+                root = DATA_ROOT / "x10"
+                events = pd.read_csv(root / "sample.csv.gz", dtype={"sub": "Int64"})
+                volume = pd.read_csv(root / "volume.csv").set_index("shell").volume
+                check = selected.query("model==3")
+                keys = ["row", "field", "h"]
+                events["h"] = 2 * (events.shell - 4)
+                saved = events.sort_values(keys)
+                fresh = check.sort_values(keys)
+                np.testing.assert_array_equal(saved[keys].values, fresh[keys].values)
+                np.testing.assert_allclose(saved.w, fresh.wt)
+                np.testing.assert_array_equal(saved.V, (fresh.uv > -2.8) & (fresh.uv < -0.37) & (fresh.opt > 0))
+                matched = events[events.V & events.b.notna()]
+                rows = []
+                for kind, bins in [("LF", [(4.5, 6.5), (6.5, 8.5)]),
+                                   ("bias", [(4.5, 5), (5, 6), (6, 7), (7, 8), (8, 8.5)])]:
+                    for lo, hi in bins:
+                        shell = matched[(matched.shell >= lo) & (matched.shell < hi)]
+                        norm = volume[(volume.index >= lo) & (volume.index < hi)].sum()
+                        for field in (0, 1):
+                            group = shell[shell.field == field]
+                            for box in ("combined", "TNG50", "TNG100"):
+                                t = group if box == "combined" else group[group.box == box]
+                                weights = t.groupby("tree").w.sum()
+                                rows.append(dict(binning=kind, lo=lo, hi=hi, box=box, sample=f"cross{field}",
+                                    n=t.w.sum()/norm, b=np.average(t.b, weights=t.w) if len(t) else np.nan,
+                                    z_eff=np.average(t.z, weights=t.w) if len(t) else np.nan,
+                                    Neff=weights.sum()**2/(weights @ weights) if len(t) else 0))
+                joint = pd.DataFrame(rows)
+                joint.to_csv(out / "joint.csv", index=False)
+                styles = [("cross0", "#006e85", "o", "no field"), ("cross1", "#c25124", "s", "with field")]
+                fig, a, b = page(
+                    "COSMIC ABUNDANCE",
+                    "要求 V 形连续谱后，暗弱小红点还有多少？",
+                    "改用 5000 K 黑体、星云和尘埃。沿用测光筛选，再要求 -2.8 < βUV < -0.37、βopt > 0，且能匹配宿主质量。",
+                )
+                for k, c, marker, name in styles:
+                    t = joint[(joint.binning == "LF") & (joint["sample"] == k)]
+                    total = t[t.box == "combined"]
+                    a.stairs(total.n.to_numpy(), [4.5, 6.5, 8.5], baseline=None, color=c, lw=2.2)
+                    a.plot([5.5, 7.5], total.n, marker, color=c, label=f"{k} / {name}")
+                    for box, ls in [("TNG50", "-"), ("TNG100", "--")]:
+                        part = t[t.box == box]
+                        b.plot(part.lo + 1, part.n, marker=marker, color=c, ls=ls, lw=2, label=f"{k} / {box}")
+                for survey, marker, shift, color, label in [
+                    ("Kokorev24", "D", -.27, ink, "Kokorev+24"), ("Kocevski25", "^", .27, violet, "Kocevski+25")]:
+                    t = obs[obs.survey == survey]
+                    a.errorbar(t.zl + 1 + shift, t.n, yerr=[t.n-t.low, t.high-t.n], fmt=marker, color=color,
+                               label=label, capsize=3, ms=5)
+                for ax, title in [(a, "Combined density"), (b, "Contribution by simulation")]:
+                    ax.set(xlim=(4.4,8.6), xticks=[4.5,5.5,6.5,7.5,8.5], yscale="log", ylim=(2e-8,3e-4),
+                           xlabel="Redshift", title=title)
+                    ax.axvline(6.5, c=grey, ls=":", lw=.8)
+                    ax.legend(loc="lower left", ncol=2, fontsize=8, columnspacing=1)
+                a.set_ylabel(r"Number density  [cMpc$^{-3}$]")
+                finish(
+                    "无场星时，两个红移箱的丰度分别达到 Kokorev 观测中心值的 71% 和 25%。加入场星后降至 15% 和 1.5%。",
+                    "两个盒子覆盖不同的后代质量区间，按各自体积归一后相加。左图观测点在箱内略作横向偏移，便于比较。",
+                    "BB + N + D   |   Faint UV sample   |   Kokorev et al. (2024) and Kocevski et al. (2025)   |   Survey selections differ",
+                )
+                fig, a, b = page(
+                    "LARGE-SCALE BIAS",
+                    "同一批候选体的宿主质量预示多强的聚类？",
+                    "沿用图 8 的候选体和权重。用 Tinker 关系从质量估计线性偏置，未直接测量物质互相关，也未计入组装偏差。",
+                )
+                obsBias = pd.read_csv(root / "Zhang2026.csv")
+                for k, c, marker, name in styles:
+                    t = joint[(joint.binning == "bias") & (joint["sample"] == k)]
+                    for box, ls in [("combined", "-"), ("TNG50", "-"), ("TNG100", "--")]:
+                        part = t[t.box == box]
+                        ax = a if box == "combined" else b
+                        ax.plot(part.z_eff, part.b, marker=marker, color=c, ls=ls, lw=2,
+                                label=f"{k} / {name if box=='combined' else box}")
+                a.errorbar(obsBias.z, obsBias.b, xerr=.5, yerr=[obsBias.minus, obsBias.plus], fmt="D",
+                           ms=5, capsize=3, lw=1.2, color=ink, label="Zhang+26")
+                for ax, title in [(a, "Density-weighted bias"), (b, "Bias by simulation")]:
+                    ax.set(xlim=(2.9,8.65), ylim=(1.3,10), xlabel="Redshift", title=title)
+                    ax.legend(loc="upper left", fontsize=8.8)
+                a.set_ylabel(r"Linear bias  $b_{\rm LRD}$")
+                finish(
+                    "加入场星后，偏置更接近 Zhang 的中心值，但图 8 中的丰度缺口更大。现有偏置误差仍容许两种场星处理。",
+                    "首箱模型只覆盖 4.5–5。横坐标取加权红移。8–8.5 无含场星候选，无场星样本也仅约 8 棵有效并合树。",
+                    "Zhang et al. (2026), Supplementary Table 1   |   Tinker et al. (2010)   |   SubhaloMass as a proxy for M200m   |   No assembly bias",
+                )
+                table = LuminosityFunctions(out=out)
+                for band in ("optical","UV"):
+                    uv = band=="UV"
+                    fig,a,b = page(
+                        "UV LUMINOSITY FUNCTION" if uv else "OPTICAL LUMINOSITY FUNCTION",
+                        "紫外光度函数  /  模型在明亮端缺少小红点" if uv else "光学光度函数  /  增亮的 EMS 主要增加暗源",
+                        "灰色区域标出观测不完备端，斜线区域超出模型完整分箱。观测点取自 K24 表 2。" if uv else
+                        "双方使用相同的宽带插值。浅蓝点划线为模型的出射连续谱。紫外绝对星等范围为 -21 至 -16.5。",
+                    )
+                    fig.subplots_adjust(top=.695,bottom=.29,wspace=.23)
+                    for ax,z,cut in [(a,4.5,-18.5),(b,6.5,-19)]:
+                        sub = table[(table.band==band)&(table.zlo==z)]
+                        if uv:
+                            ax.axvspan(cut,-16.4,color="#ebeff3",zorder=-2)
+                            ax.axvline(cut,color=grey,ls=":",lw=1)
+                            ax.axvspan(-22.6,-20.5,facecolor="none",edgecolor="#dce3ea",hatch="///",lw=0)
+                        for k,col,ls,m,name in [
+                            ("EMS1",grey,":","^","EMS 1×"),("EMS3",teal,"--","s","EMS 3×"),
+                            ("EMS10",blue,"-","o","EMS 10×"),("EMS10_cont","#75a8dc","-.","x","10× continuum")
+                        ]:
+                            r = sub[sub.series==k]
+                            if len(r):
+                                ax.plot(r.x,np.log10(r.phi.where(r.phi>0)),ls,color=col,marker=m,ms=5,lw=1.7,label=name)
+                        points = sub[(sub.series=="K24")&(sub.phi>0)]
+                        r = points[points.limit!="upper"]
+                        ax.errorbar(r.x,np.log10(r.phi),xerr=r.width/2,
+                                    yerr=[np.log10(r.phi/r.lower),np.log10(r.upper/r.phi)],
+                                    fmt="D",color=amber,mec="white",ms=6.5,elinewidth=1.1,capsize=2.5,
+                                    label="K24  1/Vmax" if uv else "K24  N/V",zorder=6)
+                        for pt in points[points.limit=="upper"].itertuples():
+                            ax.errorbar(pt.x,np.log10(pt.phi),uplims=True,yerr=.45,fmt="_",color=amber)
+                        ax.set(title=rf"  $ {z} \leq z < {z+2} $",ylim=(-9.65,-3.42),
+                               xlim=(-16.4,-22.6) if uv else (42.35,45.11),
+                               xlabel=r"$M_{1450}$  (AB mag)" if uv else r"$\log_{10}(L_{5100}\,/\,{\rm erg\,s^{-1}})$")
+                        ax.xaxis.set_major_locator(MultipleLocator(1 if uv else .5))
+                        ax.yaxis.set_major_locator(MultipleLocator(1))
+                    a.set_ylabel(r"$\log_{10}\Phi$  [cMpc$^{-3}$ "+("mag" if uv else "dex")+r"$^{-1}$]")
+                    fig.legend(*a.get_legend_handles_labels(),loc="center",bbox_to_anchor=(.515,.759),ncol=5,fontsize=9)
+                    finish(
+                        "在 -19 星等箱，10 倍模型的数密度分别约为观测的 19% 和 7%。" if uv else
+                        "低红移组的总数密度接近观测计数，但模型在光学亮端下降得更快。",
+                        "模型用消光后的总谱，未加场星。仅画非零完整分箱。观测误差含计数和测光红移，模型未模拟测光噪声。" if uv else
+                        "观测按几何体积计算，仅含计数误差，未做逐源体积修正。模型保留原始权重，未按观测分布重加权。",
+                        "Kokorev et al. (2024), Table 2   |   1 mag bins   |   5000 K BB + nebular + dust   |   K24-like selection" if uv else
+                        "Kokorev et al. (2024), public photometry   |   0.5 dex bins   |   5000 K BB + nebular + dust   |   K24-like selection",
+                    )
+
         with fitz.open(out / "LRD_sequence.pdf") as doc:
             doc.set_toc([[1, f"{j:02d}  {title}", j] for j, title in enumerate(titles, 1)])
             doc.saveIncr()
@@ -3567,7 +3777,7 @@ def main():
     parser.add_argument(
         "--suite",
         choices=["lrd", "atlas", "physics", "run", "paper", "profiles", "catalog", "reference"],
-        help="Default: seven LRD figures. atlas and physics alias lrd. --out_dir selects run.",
+        help="Default: eleven figures with data/x10, otherwise seven baseline figures. atlas and physics alias lrd. --out_dir selects run.",
     )
     parser.add_argument(
         "--input-dir",
@@ -3591,6 +3801,7 @@ def main():
         default=DATA_ROOT,
         help="Directory containing target_manifest_dark.csv and targets_z0_dark.json.",
     )
+    parser.add_argument("--ems-boost", type=int, choices=[1,10], help="EMS luminosity multiplier for the LRD suite")
     args = parser.parse_args()
     suite = args.suite or ("run" if args.out_dir else "lrd")
     if args.halo is not None and suite != "profiles":
