@@ -1,16 +1,16 @@
 # 项目约定
 
-更新于 2026-12-16。
+更新于 2026-12-20。
 
 ## 科学问题
 
-从暗物质并合树出发，模拟星团形成、轨道衰减、解体、核星团组装和黑洞增长。用 A2744-QSO1 的有符号速度与 UV 约束检验 NSC + BH 模型。LRD 研究优先检验数密度随红移的演化，探索年轻星团贡献蓝端、碰撞产物贡献红端的假设。高光度尾部暂列次要目标。
+从暗物质并合树出发，模拟星团形成、轨道衰减、解体、核星团组装和黑洞增长。
 
 ## 物理与统计约定
 
 - 运行基线见 [STATE](STATE.md)。改变物理假设或参数时记录理由、适用范围与受影响的结果。避免引入额外自由参数。
 - 恒星、存活的碰撞产物和 BH 分账，坍缩只转换一次。区分预计坍缩时刻与实际入核事件，区分 1 pc 汇点和 6 pc 测量孔径。
-- 只有各分支的核 BH 可以吸积。固定输入树和 --seed（默认 1212）以复现星团形成。保留完整 SMS 诊断。合并前各分支独立计数，先按当前宿主合光。报告体积、抽样权重、红移覆盖与选择条件。单独标明本征光度、合成测光和观测选源。
+- 只有各分支的核 BH 可以吸积。固定输入树和 --seed（默认 1212）以复现星团形成。保留完整 SMS 诊断。
 - 保留原始观测、来源和历史结果。变更形成或演化后使用新的输出目录，禁止将旧表标为新模型结果。
 
 ## 绘图组织（2026-12-16）
@@ -26,11 +26,9 @@ plot/ 按论文保留一个入口。星表读取、分箱、权重、测光准�
 
 ## 最小验证
 
-安装 `src/requirements-lrd.txt` 和 pytest 后执行以下命令。安装系统 C 编译器 cc 可自动构建加速库，检查输出中的 wind arrays identical 以确认实际测试了 C。
+安装 README 所列依赖 后执行以下命令。安装系统 C 编译器 cc 可自动构建加速库，检查输出中的 wind arrays identical 以确认实际测试了 C。
 
 ```bash
 python src/tests/test_evolution.py
-python -m pytest -q src/tests/test_sms_threshold.py src/tests/test_qso1.py src/tests/test_kong_plots.py
+python -m pytest -q src/tests/test_sms_threshold.py
 ```
-
-完整测试 `python src/tests/smoke_lrd.py` 需要另备匹配的 `data/target_manifest_dark.csv`、`data/fixed_trees/` 及其中的索引。

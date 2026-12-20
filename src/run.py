@@ -49,7 +49,6 @@ MAIN_SPATIAL_PATH = SRC_DIR / "main.py"
 EVO_PATH = SRC_DIR / "evo.py"
 PLOT_CHOKSI2018_PATH = PROJECT_ROOT / "plot" / "plot_Choksi+2018.py"
 PLOT_KONG_LI2026A_PATH = PROJECT_ROOT / "plot" / "plot_Kong&Li2026a.py"
-PLOT_KONG_LI2026B_PATH = PROJECT_ROOT / "plot" / "plot_Kong+2027b.py"
 PLOT_GAO2024_PATH = PROJECT_ROOT / "plot" / "plot_Gao+2024.py"
 DATA_DIR = PROJECT_ROOT / "data"
 if not DATA_DIR.is_dir():
@@ -410,7 +409,6 @@ def _check_project_layout(
     plot_choksi2018_requested: bool,
     plot_gao2024_requested: bool,
     plot_kong_li2026a_requested: bool,
-    plot_kong_li2026b_requested: bool,
     tree_dir: Path | None,
 ) -> tuple[Path, Path]:
     if not DATA_DIR.is_dir():
@@ -437,11 +435,6 @@ def _check_project_layout(
         raise FileNotFoundError(
             f"Expected bundled High-z SMBHs repository layout under {PROJECT_ROOT}; "
             f"missing Kong&Li2026a plot script: {PLOT_KONG_LI2026A_PATH}"
-        )
-    if plot_kong_li2026b_requested and (not PLOT_KONG_LI2026B_PATH.is_file()):
-        raise FileNotFoundError(
-            f"Expected bundled High-z SMBHs repository layout under {PROJECT_ROOT}; "
-            f"missing Kong+2027b plot script: {PLOT_KONG_LI2026B_PATH}"
         )
     effective_tree_dir = tree_dir.resolve() if tree_dir is not None else DEFAULT_TREE_DIR
     if not effective_tree_dir.is_dir():
@@ -1835,7 +1828,6 @@ def _run_main_spatial_for_ns(
 PLOT_RUNNERS = {
     "choksi2018": (PLOT_CHOKSI2018_PATH, "_plots_Choksi+2018", "plot_Choksi+2018.py"),
     "kongli2026a": (PLOT_KONG_LI2026A_PATH, "_plots_Kong&Li2026a", "plot_Kong&Li2026a.py"),
-    "kongli2026b": (PLOT_KONG_LI2026B_PATH, "_plots_Kong+2027b", "plot_Kong+2027b.py"),
     "gao2024": (PLOT_GAO2024_PATH, "_plots_Gao+2024", "plot_Gao+2024.py"),
 }
 
@@ -3384,12 +3376,6 @@ def main() -> None:
         action="store_true",
         help="Run plot/plot_Kong&Li2026a.py automatically after the simulation and write figures to <output>/_plots_Kong&Li2026a.",
     )
-    parser.add_argument(
-        "--plot_Kong+2027b", "--plot_KongLi2026b",
-        dest="plot_kongli2026b",
-        action="store_true",
-        help="Run plot/plot_Kong+2027b.py automatically after the simulation and write figures to <output>/_plots_Kong+2027b.",
-    )
     parser.add_argument("--r_h", dest="RHMode", choices=("none", "evo"), default="none",
                         help="GC half-mass radius evolution")
     parser.add_argument("--disrupt", dest="DisruptMode", choices=("rho_h", "Jacobi"), default="rho_h",
@@ -3406,10 +3392,8 @@ def main() -> None:
         )
         if SMSOptions is not None:
             if any((args.plot_choksi2018, args.plot_gao2024,
-                    args.plot_kongli2026a, args.plot_kongli2026b)):
+                    args.plot_kongli2026a)):
                 raise ValueError("Legacy paper plots assume instantaneous seeds; disable plot flags for phase-one SMS runs.")
-            from sms import LoadLRDProfile
-            SMSOptions["LRDProfile"] = LoadLRDProfile(FilePath=args.LRD_config)
         FinalZ = check_finite_non_negative(args.final_z, name="Final redshift final_z")
         RequestedOutZ = _parse_out_z(args.out_z)
         out_redshifts = [Z for Z in RequestedOutZ if Z > FinalZ]
@@ -3433,7 +3417,6 @@ def main() -> None:
         plot_choksi2018_requested=bool(args.plot_choksi2018),
         plot_gao2024_requested=bool(args.plot_gao2024),
         plot_kong_li2026a_requested=bool(args.plot_kongli2026a),
-        plot_kong_li2026b_requested=bool(args.plot_kongli2026b),
         tree_dir=args.tree_dir,
     )
 
@@ -3673,7 +3656,6 @@ def main() -> None:
             metadata["SMS"] = {**SMSOptions, "SchemaVersion": 2, "Enabled": True,
                                "MinProductMassMsun": MIN_SEED_MSUN,
                                "StellarSEDModeled": False, "SelectionEvaluated": False,
-                               "LRDAbundanceModeled": False,
                                "Status2Definition": "Bare protected stellar product or BH; actual BH mass is separate.",
                                "StatusMinus2Definition": "Nuclear arrival of a bare protected carrier; inspect SMS state.",
                                "InitialSeedDefinition": "sms_birth.csv gives planned clocks. Early sink events override them in the branch records.",
@@ -3694,8 +3676,6 @@ def main() -> None:
             plot_outputs.append(_run_plot_product("choksi2018", output_dir=output_dir))
         if args.plot_kongli2026a:
             plot_outputs.append(_run_plot_product("kongli2026a", output_dir=output_dir))
-        if args.plot_kongli2026b:
-            plot_outputs.append(_run_plot_product("kongli2026b", output_dir=output_dir))
         if args.plot_gao2024:
             plot_outputs.append(_run_plot_product("gao2024", output_dir=output_dir))
 

@@ -141,26 +141,6 @@ def CollapseNuclearSMS(*, State, EndGyr):
                                     "ActualBHMassMsun": Record["CollisionProductBirthMsun"]})
     return Events
 
-def LoadLRDProfile(*, FilePath):
-    if FilePath is None:
-        return None
-    with Path(FilePath).open(encoding="utf-8") as Handle:
-        Profile = json.load(Handle)
-    if not isinstance(Profile, dict) or Profile.get("SchemaVersion") != 1:
-        raise ValueError("LRD profile must be an object with SchemaVersion=1.")
-    if not isinstance(Profile.get("Filters", []), list) or not isinstance(Profile.get("Selection", {}), dict):
-        raise ValueError("LRD Filters must be a list and Selection must be an object.")
-    Band = Profile.get("OpticalBandAngstrom")
-    if Band is not None:
-        if not isinstance(Band, list) or len(Band) != 2:
-            raise ValueError("OpticalBandAngstrom must contain two endpoints.")
-        Band = [check_finite_positive(val=Value, name="Optical band [Angstrom]") for Value in Band]
-        if Band[1] <= Band[0]:
-            raise ValueError("Optical band endpoints must increase.")
-        Profile["OpticalBandAngstrom"] = Band
-    # This is a versioned input contract, not a claim that selection was evaluated.
-    return Profile
-
 def WriteSMSDiagnostics(*, OutputDir, ScratchDir, HaloIds, Options, OutRedshifts):
     OutputDir = Path(OutputDir)
     Branches, Records, Events, Samples = [], [], [], []
@@ -270,5 +250,5 @@ def WriteSMSDiagnostics(*, OutputDir, ScratchDir, HaloIds, Options, OutRedshifts
         Writer.writeheader()
         Writer.writerows(Luminosities)
     return {"SchemaVersion": 2, **Options, "StellarSEDModeled": False,
-            "SelectionEvaluated": False, "LRDAbundanceModeled": False,
+            "SelectionEvaluated": False,
             "ContinuumWavelengthUnit": "Angstrom", "SpectralLuminosityUnit": "erg/s/Angstrom"}

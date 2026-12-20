@@ -786,7 +786,7 @@ def GCStructureHeader(*, Header: str, RHMode: str, Columns: str) -> str:
     return First + " " + Columns + Separator + Rest
 
 def AddSMSArguments(*, Parser):
-    """Register the opt-in switch and the three physical SMS/LRD inputs."""
+    """Register the opt-in switch and the three physical SMS inputs."""
     Parser.add_argument("--SMS", type=int, choices=(0, 1), nargs="?", const=1,
                         default=0, help="Enable SMS physics; omitted or 0 keeps the legacy model.")
     Parser.add_argument("--SMS-lifetime-myr", dest="SMSLifetimeMyr", type=float,
@@ -795,7 +795,6 @@ def AddSMSArguments(*, Parser):
                         default=5000.0, help="Positive effective SMS temperature in kelvin.")
     Parser.add_argument("--BH-temperature-k", dest="BHTemperatureK", type=float,
                         default=5000.0, help="Positive reprocessed nuclear-BH temperature in kelvin.")
-    Parser.add_argument("--LRD-config", default=None, help="Optional versioned observation profile; selection is deferred in phase one.")
 
 def AddSeedArgument(Parser):
     def NonnegativeSeed(value):

@@ -2,7 +2,7 @@
 
 **中文更新与运行基线见 [AI/STATE.md](AI/STATE.md)**。开发前阅读 [导航](AI/INDEX.md) 和 [项目约定](AI/PROJ.md)。所有更新直接在 main 维护，同次提交同步更新上述三份文档，新增功能必须写入 STATE。
 
-[历史测光流程](AI/UPDATE-LRD.md) · [运行依赖](src/requirements-lrd.txt) · [测试](src/tests/)
+Install dependencies with `python -m pip install numpy scipy pandas matplotlib astropy colossus scikit-learn pytest`. See [tests](src/tests/).
 
 Both `src/run.py` and `src/main.py` accept `--seed` (default 1212). The separate `src/sample_trees.py` uses its own `--seed` for tree selection. With `--SMS`, the runner always writes full diagnostics. The C wind kernel builds automatically with `cc` and is cached outside the repository. Build or loading failures warn and fall back to Python. Set `GCBH_FAST_WINDS=0` to force Python. Check `FormationSeed` and `FastWinds` in `run_metadata.json`.
 
@@ -37,7 +37,7 @@ The selected fit is recorded in the formation-catalogue comment and `run_metadat
 
 ### Improved outputs and analysis support
 
-The output layout uses one selected `N_S` per run: there are no `N_S` subdirectories and no cross-`N_S` aggregation step. The run writes one `finalGCs.dat`, one `depos.dat`, halo-summary tables, a redshift-resolved central NSC/BH summary, and machine-readable run metadata. `src/run.py` can optionally trigger the maintained Choksi+2018 suite, the flat Gao+2024 suite, and the independent Kong & Li 2026a and Kong et al. 2027b suites through `--plot_Choksi+2018`, `--plot_Gao+2024`, `--plot_KongLi2026a`, and `--plot_Kong+2027b` (alias `--plot_KongLi2026b`). When both flags are present, suite a runs before suite b. Different Sérsic indices are compared by running separate output directories.
+The output layout uses one selected `N_S` per run: there are no `N_S` subdirectories and no cross-`N_S` aggregation step. The run writes one `finalGCs.dat`, one `depos.dat`, halo-summary tables, a redshift-resolved central NSC/BH summary, and machine-readable run metadata. `src/run.py` can optionally trigger the maintained Choksi+2018 suite, the flat Gao+2024 suite, and Kong & Li 2026a through `--plot_Choksi+2018`, `--plot_Gao+2024`, and `--plot_KongLi2026a`. Different Sérsic indices are compared by running separate output directories.
 
 #### `plot/plot_Choksi+2018.py`
 
@@ -61,15 +61,9 @@ The ten PDF products are `Fig.02_mgc_mhalo_ratio.pdf`, `Fig.03_surface_number_de
 
 #### `plot/plot_Kong&Li2026a.py`
 
-This script writes the suite-a BH seed, BH mass-function, BH-stellar growth, and cluster migration diagnostics from one finished model output directory to `<out_dir>/_plots_Kong&Li2026a`. Its existing inputs remain `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, `run_metadata.json`, and the formation catalogue and fixed trees used by the growth and migration diagnostics. Accreting-BH density and AGN bolometric LF now belong to `plot/plot_Kong+2027b.py`.
+This script writes the suite-a BH seed, BH mass-function, BH-stellar growth, and cluster migration diagnostics from one finished model output directory to `<out_dir>/_plots_Kong&Li2026a`. Its existing inputs remain `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, `run_metadata.json`, and the formation catalogue and fixed trees used by the growth and migration diagnostics.
 
-#### `plot/plot_Kong+2027b.py`
-
-This script writes the four existing QSO1 rotation, UV-aperture, halo-distribution, and assembly diagnostics, plus the accreting-BH density and AGN bolometric LF moved from suite a. The default destination is `<out_dir>/_plots_Kong+2027b`. The population plots run before the QSO1-specific redshift checks and retain their existing PDF filenames.
-
-The two scripts expose independent CLIs. Suite a accepts `--out_dir`, `--plot-dir`, and `--mass-bin-width-dex`; suite b accepts `--out_dir` and `--plot-dir`. A custom `--plot-dir` is allowed for either script. The runner flag is `--plot_Kong+2027b`, with `--plot_KongLi2026b` retained as an alias.
-
-Each paper script includes its own input preparation. Install `scikit-learn` for the Choksi metallicity split. Run `python plot/plot_Kong+2027b.py` without arguments for the three tidal-release paper figures, seven-page LRD comparison and field-star figure. Use `--suite paper` for the paper figures alone. See the [figure and archive guide](data/lrd/README.md) for the historical EMS, paired, profile and shell analyses. Supplying `--out_dir` retains the simulation workflow and keeps archive results separate.
+Each paper script includes its own input preparation. Install `scikit-learn` for the Choksi metallicity split.
 
 ### Formation sampling and future-output conventions
 
@@ -90,7 +84,6 @@ Future fixed-tree, formation, lookup, summary, and plot-output identifiers are p
 - `plot/plot_Choksi+2018.py`: Choksi+2018 figure reproduction and comparison script.
 - `plot/plot_Gao+2024.py`: modern flat-output reproduction of the maintained Gao+2024 figure subset.
 - `plot/plot_Kong&Li2026a.py`: BH seed-history, MBH--stellar-mass, BHMF, BH-stellar growth, and cluster migration figures.
-- `plot/plot_Kong+2027b.py`: QSO1 rotation, UV-aperture, halo-distribution, assembly, accreting-BH density, and AGN bolometric LF figures.
 - `papers/`: method papers and reference PDFs used for the project.
 - `plots/`: project figures and plotting artifacts kept in the repository.
 - `tex/`: manuscript and note material.
@@ -108,7 +101,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   --accretion-time 0.1 --Eddington-mode episodic --Eddington 1.0 --f_h const --final_z 0.0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 256 --log-mh-min 10.0 --log-mh-max 16.0 \
   --out_z '1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0'\
-  --main_jobs 32 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a --plot_KongLi2026b \
+  --main_jobs 32 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a \
   > ~/TNG50vir_Eddington1_f0.1_Min1e5_p2-7.0_p3-0.5_z0_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
@@ -126,7 +119,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   --Eddington-mode continuous --Eddington 0.0 --final_z 0.0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 256 --log-mh-min 12.0 --log-mh-max 16.0 \
   --out_z '1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0'\
-  --main_jobs 16 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a --plot_KongLi2026b \
+  --main_jobs 16 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a \
   > ~/TNG50virRez300_Eddington0_Min1e5_MinHalo12_p2-7.0_p3-0.5_z0_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
@@ -144,7 +137,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   --Eddington-mode continuous --Eddington 0.3 --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 8192 --log-mh-min 10.0 --log-mh-max 16.0 \
   --out_z '1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0'\
-  --main_jobs 48 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a --plot_KongLi2026b \
+  --main_jobs 48 --satellite_jobs 1 --plot_Choksi+2018 --plot_Gao+2024 --plot_KongLi2026a \
   > ~/TNG50+100+300vir_Eddington0.3_IMBH1_Min1e5_p2-7.0_p3-0.5_z1.9_Rantala+2026.log 2>&1 &
 ```
 
@@ -161,12 +154,10 @@ Prefer running from the repository root because the project path contains spaces
 - `--out_z` requests extra halo-level NSC/BH summaries at redshifts greater than `final_z`; lower values are omitted with a message. The endpoint is always included exactly once, and z=0 is included only for a full run.
 - Exported GC and deposit lookback times remain measured from z=0. Descendant IDs, descendant masses, and halo-selection mass limits keep their existing z=0 meaning.
 - Satellites that have not merged at the stopping epoch retain local GC positions and central BHs. `M_SMBH_final` and `M_NSC` describe the MPB center; `M_IMBH_final_tot` also includes central BHs in unmerged satellites.
-- Early runs skip the Choksi and Gao reproduction suites and suite-a Figs. 06 and 07, which require present-day results. Suite-a Fig. 02 displays only the simulated redshift interval. Suite-a Fig. 05 is skipped if its required z=6 or z=8 summary is unavailable. Suite b keeps its high-redshift figures when their required epochs are available; otherwise it prints a skip reason. Run metadata controls these checks for direct and automatic plotting.
+- Early runs skip the Choksi and Gao reproduction suites and suite-a Figs. 06 and 07, which require present-day results. Suite-a Fig. 02 displays only the simulated redshift interval. Suite-a Fig. 05 is skipped if its required z=6 or z=8 summary is unavailable.
 - `--plot_Choksi+2018` writes Choksi-style figures under `<output>/_plots_Choksi+2018/`.
 - `--plot_Gao+2024` writes the ten modern Gao+2024 figures under `<output>/_plots_Gao+2024/`.
 - `--plot_KongLi2026a` writes the remaining suite-a BH and cluster migration diagnostics under `<output>/_plots_Kong&Li2026a/`.
-- `--plot_Kong+2027b` (alias `--plot_KongLi2026b`) writes QSO1, halo-distribution, assembly, accreting-BH density, and AGN bolometric LF figures under `<output>/_plots_Kong+2027b/`.
-- The two suite flags are independent; supplying both runs suite a and then suite b. If an explicitly requested plotter fails, the simulation keeps its data products and emits a warning.
 - Temporary work directories are created under the system temp area and removed automatically at the end of the run.
 - The output directory is flat: it contains one `allcat_s-0_p2-..._p3-....txt`, `finalGCs.dat`, `depos.dat`, `haloSummary.csv`, `haloSummaryByZ.csv`, `central_events.csv`, `python_evo_summary.csv`, and `run_metadata.json`. No `ns*/` directories are created.
 - `--clear-output 0` refuses to run in a non-empty output directory; modes `1` and `2` retain their confirmation and clearing behaviour.
@@ -243,8 +234,6 @@ The evolution solver now always uses the evolving-host background implementation
 - `--plot_Choksi+2018`: run `plot/plot_Choksi+2018.py` automatically after the simulation.
 - `--plot_Gao+2024`: run `plot/plot_Gao+2024.py` automatically after the simulation and write ten PDFs to `<output>/_plots_Gao+2024/`.
 - `--plot_KongLi2026a`: run `plot/plot_Kong&Li2026a.py` automatically after the simulation.
-- `--plot_Kong+2027b` (alias `--plot_KongLi2026b`): run `plot/plot_Kong+2027b.py` automatically after the simulation.
-- The two suite flags are independent; if both are supplied, suite a runs before suite b.
 - Automatic plotting is opt-in. If a requested plotter fails, the simulation retains its data products and emits a warning.
 - `--quiet`: reduce progress logging.
 
@@ -306,7 +295,7 @@ python3 'plot/plot_Kong&Li2026a.py' \
   [--mass-bin-width-dex 0.5]
 ```
 
-Suite a retains its other diagnostics in the same script and plot directory; accreting-BH density and AGN bolometric LF are generated by suite b:
+Suite a produces the following diagnostics.
 
 | Local figure | Output | Former combined-suite figure | Contents |
 | --- | --- | ---: | --- |
@@ -329,37 +318,9 @@ Fig. 05 uses positive initial IMBH seeds and verified `-1/-2` sink statuses to s
 
 Fig. 07 is a single-panel cumulative BH seed birth-mass function, $\Phi(M_{\rm seed},z)=V_{\rm ref}^{-1}\,dN_{\rm seed}(z_{\rm form}>z)/d\log_{10}(M_{\rm seed}/M_\odot)$, in $\mathrm{cMpc}^{-3}\,\mathrm{dex}^{-1}$. It uses every saved summary redshift $z\geq2$, common 0.25-dex birth-mass bins, and the same inherited TNG native-volume weights as Fig. 02. Each redshift has a solid total-seed curve and a dashed subset for seeds whose first 1 pc arrival on any branch occurred strictly before that epoch, identified by statuses `-1/-2` and their first-sink times. Every seed is counted once at its original `M_IMBH_init`; subsequent BH growth and satellite-nucleus imports do not change its bin or create another seed. Seeds formed earlier than the old atlas window remain included. Both axes show physical values on logarithmic scales with $10^n$ major ticks. Zero-density bins remain gaps. A right-hand jet colorbar shows redshift, normalized from 2 to at least 10 and extended to the highest saved plotted redshift when needed. The density represents the existing selected-halo sample with its volume weights. The new output is `Fig.07_BHseed_MF.pdf`; old atlas files are not deleted automatically.
 
-### `plot/plot_Kong+2027b.py`
+The script validates the TNG target manifest, metadata, and lookup tables, then uses `halo_tree_lookup.csv` to attach one parent-halo volume weight to every redshift record. The external TNG catalogue path is the configured project catalogue location; it is not a CLI option.
 
-```bash
-python3 'plot/plot_Kong+2027b.py' \
-  --out_dir <out_dir> \
-  [--plot-dir <plot_dir>]
-```
-
-Suite b writes the following products, retaining the moved plots' existing filenames:
-
-| Output | Contents |
-| --- | --- |
-| `Fig.01_RotationCurve.pdf` | QSO1 rotation curve and candidate selection |
-| `Fig.02_UVmag.pdf` | UV aperture estimates |
-| `Fig.03_distr.pdf` | halo distribution |
-| `Fig.04_assembly.pdf` | assembly histories |
-| `Fig.04_AccretingBH_density.pdf` | accreting MPB central-BH sample density; episodic runs only |
-| `Fig.05_AGN_bolometric_LF.pdf` | activity-selected MPB bolometric LF compared with published AGN LFs |
-
-- `--out_dir`: required finished model output directory containing `finalGCs.dat`, `haloSummaryByZ.csv`, `halo_tree_lookup.csv`, and `run_metadata.json`. The QSO1 figures additionally require `depos.dat`.
-- `--plot-dir`: optional output directory; default `<out_dir>/_plots_Kong+2027b`.
-
-The moved plots read `data/LRDdensity.csv`, `data/AGNbolLF.csv`, and `data/AGN_LF/Akins+2025/COSMOS-Web_LRDs_bol_LF.dat`. Episodic runs require `central_events.csv` and the raw fixed trees at the saved `tree_dir`. The density calculation reconstructs post-event BH masses and fueling windows, checks them against the saved summaries, and integrates selected-MPB contributions over comoving-volume shells. It retains the $10^{44}$ and $10^{45}$ erg/s luminosity cuts and the $10^{-8}\,\mathrm{cMpc}^{-3}$ density floor. The LF uses the same activity rows, including nearby native snapshots. Non-episodic runs skip density and retain the positive-central-BH LF fallback. Both population plots run before the QSO1-specific redshift selection checks.
-
-The QSO1 figures retain their cached Juodzbalis+2026 rotation data, FSPS UV tables, TNG catalogue inputs, radial-coverage filters, candidate selection, and raw fixed-tree validation.
-
-The two scripts are independent: run either one to produce only its own suite, or pass both flags to `src/run.py` to run suite a followed by suite b. Their default plot directories are separate. A custom `--plot-dir` is accepted verbatim, including the same directory for both scripts; in that case the local `Fig. 01` names overlap and can be overwritten. When invoking a script directly, quote the path or escape the ampersand, for example `python3 'plot/plot_Kong&Li2026a.py' ...`.
-
-Both suites validate the TNG target manifest, metadata, and lookup tables, then use `halo_tree_lookup.csv` to attach one parent-halo volume weight to every redshift record. The external TNG catalogue path is the configured project catalogue location; it is not a CLI option.
-
-For both maintained plotting scripts, figure products always go to `<out_dir>/_plots_<suite>/`. Required observational cache files must already exist under `data/`; missing cache files now raise an explicit error instead of triggering a download or rebuild during plotting.
+Figure products always go to `<out_dir>/_plots_<suite>/`. Required observational cache files must already exist under `data/`; missing cache files now raise an explicit error instead of triggering a download or rebuild during plotting.
 
 ## Output Schema
 
@@ -545,7 +506,6 @@ When the maintained plot scripts are run, they write:
 - `_plots_Choksi+2018/Fig.XX_*.pdf`: Choksi+2018 suite from `plot/plot_Choksi+2018.py`.
 - `_plots_Gao+2024/Fig.02_*.pdf`, `Fig.03_*.pdf`, `Fig.06_*.pdf`, `Fig.07_*.pdf`, `Fig.08_*.pdf`, `Fig.10_*.pdf`, `Fig.11_*.pdf`, `Fig.16_*.pdf`, `Fig.17_*.pdf`, and `Fig.18_*.pdf`: maintained Gao+2024 subset from `plot/plot_Gao+2024.py`.
 - `_plots_Kong&Li2026a/Fig.XX_*.pdf`: the remaining suite-a BH seed, BH mass-function, BH-stellar growth, and cluster migration diagnostics.
-- `_plots_Kong+2027b/Fig.XX_*.pdf`: QSO1 rotation, UV-aperture, halo-distribution, assembly, accreting-BH density, and AGN bolometric LF diagnostics from `plot/plot_Kong+2027b.py`.
 
 ## Install McLuster
 
