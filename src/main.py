@@ -123,7 +123,6 @@ try:
     fit = validate_imbh_fit(args.fit)
     SMSOptions = ValidateSMSOptions(
         SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
-        SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
     )
 except ValueError as exc:
     _parser.error(str(exc))
@@ -621,7 +620,7 @@ def _select_halos_by_mass_bins(candidates, n_bins, log_mh_min, log_mh_max):
     return selected_candidates, fallback_bins, missing_bins, selected_log_masses
 
 
-def loadTree(tree_path):
+def loadTree(tree_path, descendants=None):
     log_mh = []
     first_prog_id = []
     subhalo_id = []
@@ -697,6 +696,8 @@ def loadTree(tree_path):
             log_mh.append(parsed[0])
             first_prog_id.append(parsed[1])
             subhalo_id.append(parsed[2])
+            if descendants is not None:
+                descendants[parsed[2]] = parsed[4]
             branch_id.append(parsed[3])
             redshift.append(parsed[5])
             sx = parsed[6]
@@ -795,14 +796,15 @@ else:
     formation_tree_entries = [candidate.tree_entry for candidate in selected_candidates]
 
 NodeFile = None
-if os.getenv("GCBH_NODES") == "1":
+if SMSOptions is not None or os.getenv("GCBH_NODES") == "1":
     NodeFile = (output_dir / "nodes.csv").open("w")
     NodeWriter = csv.writer(NodeFile)
-    NodeWriter.writerow("halo,node,branch,z,mh,sm,feh,re,gas".split(","))
+    NodeWriter.writerow("halo,node,branch,z,mh,sm,feh,re,gas,descendant".split(","))
 for tree_entry in formation_tree_entries:
     hid_num = int(tree_entry.halo_id_z0)
     tree_path = tree_entry.path
-    m, fp, subid, redshifts, jsp, mpi, msub_z0, mpbi = loadTree(tree_path)
+    descendants = {} if NodeFile else None
+    m, fp, subid, redshifts, jsp, mpi, msub_z0, mpbi = loadTree(tree_path, descendants)
     if(len(m) == 0):
         continue
 
@@ -869,7 +871,7 @@ for tree_entry in formation_tree_entries:
             z = redshifts[i]
             ReNode = calcRe(m[i]/1e9, Redshift2CosmicAge(z), jsp[i]*1e3/ReducedH0) if jsp[i]>0 else np.nan
             NodeWriter.writerow([hid_num,subid[i],mpi[i],z,m[i],sm_arr[i],
-                gSMMR(sm_arr[i],z)+galaxy_scatter[int(mpi[i])],ReNode,Gas[i]])
+                gSMMR(sm_arr[i],z)+galaxy_scatter[int(mpi[i])],ReNode,Gas[i],descendants[subid[i]]])
     for gc_uid, cluster in enumerate(clusters, start=1):
         cluster.gc_uid = gc_uid
 

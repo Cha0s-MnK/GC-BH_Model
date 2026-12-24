@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SMS state transport and intrinsic SMS/nuclear-BH continuum diagnostics.
+SMS state transport and intrinsic SMS/nuclear-BH bolometric diagnostics.
 
 Usage:  python src/run.py --SMS --output <output>
 Author: Chuizheng Kong
@@ -10,8 +10,7 @@ import csv
 import json
 import math
 from pathlib import Path
-import numpy as np
-from config import (MIN_SEED_MSUN, ActiveAccretionTime, BlackbodyLuminosityPerAngstrom,
+from config import (MIN_SEED_MSUN, ActiveAccretionTime,
                     EddingtonLuminosityErgS, NuclearBHLuminosityErgS,
                     CosmicAge2Redshift, Redshift2CosmicAge, check_finite_positive, NSC_RAD_PC,
                     grow_eddington_mass_msun, parse_exact_int64)
@@ -162,13 +161,6 @@ def WriteSMSDiagnostics(*, OutputDir, ScratchDir, HaloIds, Options, OutRedshifts
             Writer.writerows(Rows)
     (OutputDir / "sms_branch_histories.json").write_text(json.dumps(
         {"SchemaVersion": 2, "Branches": Branches}, indent=2, allow_nan=False))
-    Wave = np.geomspace(1.0, 1.0e8, 4096)
-    np.savez_compressed(OutputDir / "intrinsic_continua.npz",
-                        WavelengthAngstrom=Wave,
-                        SMSPerBolometric=BlackbodyLuminosityPerAngstrom(
-                            WavelengthAngstrom=Wave, TemperatureK=Options["SMSTemperatureK"], BolometricErgS=1.0),
-                        BHPerBolometric=BlackbodyLuminosityPerAngstrom(
-                            WavelengthAngstrom=Wave, TemperatureK=Options["BHTemperatureK"], BolometricErgS=1.0))
     Luminosities = []
     SampleIndex = {}
     for S in Samples:
@@ -251,4 +243,4 @@ def WriteSMSDiagnostics(*, OutputDir, ScratchDir, HaloIds, Options, OutRedshifts
         Writer.writerows(Luminosities)
     return {"SchemaVersion": 2, **Options, "StellarSEDModeled": False,
             "SelectionEvaluated": False,
-            "ContinuumWavelengthUnit": "Angstrom", "SpectralLuminosityUnit": "erg/s/Angstrom"}
+            "ContinuumModeled": False}

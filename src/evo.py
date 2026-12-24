@@ -1889,7 +1889,6 @@ def main() -> None:
         ValidateGCStructureModes(RHMode=args.RHMode, DisruptMode=args.DisruptMode)
         SMSOptions = ValidateSMSOptions(
             SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
-            SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
         )
     except ValueError as Error:
         parser.error(str(Error))

@@ -1,5 +1,7 @@
 # GC-BH_Model
 
+With --SMS the model exports nodes.csv including integer descendant IDs, unmodified birth masses, orbits, event histories and bolometric luminosities. Remove both temperature flags from older commands. GC-SMS_LRD handles spectra and mass redistribution. No EMS boost enters dynamics.
+
 **中文更新与运行基线见 [AI/STATE.md](AI/STATE.md)**。开发前阅读 [导航](AI/INDEX.md) 和 [项目约定](AI/PROJ.md)。所有更新直接在 main 维护，同次提交同步更新上述三份文档，新增功能必须写入 STATE。
 
 Install dependencies with `python -m pip install numpy scipy pandas matplotlib astropy colossus scikit-learn pytest`. See [tests](src/tests/).

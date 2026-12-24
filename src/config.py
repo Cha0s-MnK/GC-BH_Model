@@ -786,15 +786,11 @@ def GCStructureHeader(*, Header: str, RHMode: str, Columns: str) -> str:
     return First + " " + Columns + Separator + Rest
 
 def AddSMSArguments(*, Parser):
-    """Register the opt-in switch and the three physical SMS inputs."""
+    """Register the opt-in switch and the SMS lifetime."""
     Parser.add_argument("--SMS", type=int, choices=(0, 1), nargs="?", const=1,
                         default=0, help="Enable SMS physics; omitted or 0 keeps the legacy model.")
     Parser.add_argument("--SMS-lifetime-myr", dest="SMSLifetimeMyr", type=float,
                         default=3.0, help="Positive luminous SMS lifetime in Myr.")
-    Parser.add_argument("--SMS-temperature-k", dest="SMSTemperatureK", type=float,
-                        default=5000.0, help="Positive effective SMS temperature in kelvin.")
-    Parser.add_argument("--BH-temperature-k", dest="BHTemperatureK", type=float,
-                        default=5000.0, help="Positive reprocessed nuclear-BH temperature in kelvin.")
 
 def AddSeedArgument(Parser):
     def NonnegativeSeed(value):
@@ -806,7 +802,7 @@ def AddSeedArgument(Parser):
     Parser.add_argument("--seed", type=NonnegativeSeed, default=1212,
                         help="Nonnegative formation seed for per-halo random streams (default: 1212).")
 
-def ValidateSMSOptions(*, SMS, SMSLifetimeMyr, SMSTemperatureK, BHTemperatureK):
+def ValidateSMSOptions(*, SMS, SMSLifetimeMyr):
     """Avoid SMS-only validation and dependencies when the feature is disabled."""
     if SMS not in (0, 1):
         raise ValueError("SMS must be 0 or 1.")
@@ -814,8 +810,6 @@ def ValidateSMSOptions(*, SMS, SMSLifetimeMyr, SMSTemperatureK, BHTemperatureK):
         return None
     return {
         "LifetimeMyr": check_finite_positive(val=SMSLifetimeMyr, name="SMS lifetime [Myr]"),
-        "SMSTemperatureK": check_finite_positive(val=SMSTemperatureK, name="SMS temperature [K]"),
-        "BHTemperatureK": check_finite_positive(val=BHTemperatureK, name="BH temperature [K]"),
     }
 
 def SMSBirthComponents(*, BirthMassMsun, PredictedSeedMsun, BirthTimeGyr, LifetimeMyr):
@@ -853,17 +847,3 @@ def NuclearBHLuminosityErgS(*, MassMsun, EddingtonRatio, Active):
     EddingtonRatio = check_finite_non_negative(val=EddingtonRatio, name="Eddington ratio")
     return EddingtonRatio * EddingtonLuminosityErgS(MassMsun=MassMsun) if Active else 0.0
 
-def BlackbodyLuminosityPerAngstrom(*, WavelengthAngstrom, TemperatureK, BolometricErgS):
-    """Return rest-frame erg/s/Angstrom with an analytically normalized blackbody."""
-    WavelengthAngstrom = np.asarray(WavelengthAngstrom, dtype=float)
-    if np.any(~np.isfinite(WavelengthAngstrom)) or np.any(WavelengthAngstrom <= 0.0):
-        raise ValueError("Wavelengths must be finite and positive [Angstrom].")
-    TemperatureK = check_finite_positive(val=TemperatureK, name="Continuum temperature [K]")
-    BolometricErgS = check_finite_non_negative(val=BolometricErgS, name="Bolometric luminosity [erg/s]")
-    # Constants in config.py are SI. The final 1e-10 changes per meter to per Angstrom.
-    WavelengthM = WavelengthAngstrom * 1.0e-10
-    Exponent = h * c / (WavelengthM * k_B * TemperatureK)
-    PlanckPerMeter = (2.0 * h * c**2 / WavelengthM**5
-                     * np.exp(-Exponent) / (-np.expm1(-Exponent)))
-    return (BolometricErgS * PI * PlanckPerMeter * 1.0e-10
-            / ((2.0 * PI**5 * k_B**4 / (15.0 * h**3 * c**2)) * TemperatureK**4))

@@ -20,3 +20,14 @@ def test_precursor_boundaries():
         record = NewSMSRecord(Birth={**birth, "BirthRadiusKpc": 0.01}, GlobalIndex=1, HostBranchId=1)
         assert SMSLiveAt(Record=record, TimeGyr=1.002, BranchId=1) == live
         assert not SMSLiveAt(Record=record, TimeGyr=1.003, BranchId=1)
+
+
+def test_sms_interface():
+    import argparse
+    from config import AddSMSArguments, ValidateSMSOptions
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    AddSMSArguments(Parser=parser)
+    opts = vars(parser.parse_args(["--SMS"]))
+    assert ValidateSMSOptions(**opts) == {"LifetimeMyr": 3.0}
+    assert "temperature" not in parser.format_help().lower()
+    assert ValidateSMSOptions(**vars(parser.parse_args([]))) is None

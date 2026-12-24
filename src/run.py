@@ -1795,9 +1795,7 @@ def _run_main_spatial_for_ns(
         str(int(n_halos)),
     ]
     if SMSOptions is not None:
-        cmd.extend(["--SMS", "1", "--SMS-lifetime-myr", repr(SMSOptions["LifetimeMyr"]),
-                    "--SMS-temperature-k", repr(SMSOptions["SMSTemperatureK"]),
-                    "--BH-temperature-k", repr(SMSOptions["BHTemperatureK"])])
+        cmd.extend(["--SMS", "1", "--SMS-lifetime-myr", repr(SMSOptions["LifetimeMyr"])])
     with log_path.open("w", encoding="utf-8") as logf:
         subprocess.run(cmd, cwd=PROJECT_ROOT, check=True, stdout=logf, stderr=subprocess.STDOUT)
     with log_path.open("r", encoding="utf-8") as logf:
@@ -3388,7 +3386,6 @@ def main() -> None:
         ValidateGCStructureModes(RHMode=args.RHMode, DisruptMode=args.DisruptMode)
         SMSOptions = ValidateSMSOptions(
             SMS=args.SMS, SMSLifetimeMyr=args.SMSLifetimeMyr,
-            SMSTemperatureK=args.SMSTemperatureK, BHTemperatureK=args.BHTemperatureK,
         )
         if SMSOptions is not None:
             if any((args.plot_choksi2018, args.plot_gao2024,
@@ -3663,7 +3660,7 @@ def main() -> None:
                                "NSCDefinition": "Ordinary stars within 6 pc. Live products collapse on entry to the 1 pc sink.",
                                "NuclearMerger": "Collapse at min(natural lifetime, arrival). A carrier merges at the 1 pc sink with its actual BH mass.",
                                "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
-        metadata["ExportNodes"] = os.getenv("GCBH_NODES") == "1"
+        metadata["ExportNodes"] = SMSOptions is not None or os.getenv("GCBH_NODES") == "1"
         metadata["FastWinds"] = FastWinds
         metadata["FormationSeed"] = args.seed
         metadata["ReplayRedshift"] = os.getenv("GCBH_REPLAY_Z")
