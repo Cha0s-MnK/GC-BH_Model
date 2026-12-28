@@ -1,5 +1,7 @@
 # TNG50 and TNG100 dark-matter tree workflow
 
+See [satellite migration](SATELLITES.md) for the Virial and MinHalo12 workflows. Standard step 3 now writes paired formation trees and full physical histories under --out_dir/fixed_trees. Reconvert cached HDF5 before new model runs.
+
 This directory contains the external tree workflow for the High-z SMBH Seeds project. It prepares corrected fixed merger trees from TNG50-1-Dark and TNG100-1-Dark before the GC, NSC, dynamical-friction, and IMBH calculations are run.
 
 The default data directory is `/lingshan/disk3/subonan/TNG50+100-1-Dark`. Every script accepts the absolute `--data_dir` option, and the same directory must be supplied to all stages in one run. Relative paths are rejected so that catalogue caches, raw trees, fixed trees, and metadata cannot silently be split between working directories.
@@ -26,7 +28,7 @@ Run the three normal stages in order:
 | --- | --- | --- | --- |
 | Target selection | `1_select_targets.py` | TNG API snapshot information and z = 0 group-catalogue fields | Full-box manifest, selection metadata, redshift tables, and catalogue caches |
 | Raw-tree download | `2_download_full_trees.py` | The complete manifest and TNG primary-subhalo URLs | One validated raw SubLink HDF5 tree per selected target |
-| Conversion and validation | `3_convert_and_validate_fixed_trees.py` | The manifest, raw HDF5 trees, and both suite redshift tables | Regenerated nine-column fixed trees, lookup files, conversion summary, and validation reports |
+| Conversion and validation | `3_convert_and_validate_fixed_trees.py` | The manifest, raw HDF5 trees, and both suite redshift tables | Despiked nine-column trees, full history files, lookup files, conversion summary, and validation reports |
 
 Example:
 
@@ -47,7 +49,6 @@ nohup bash -c '
 python3 /home/subonan/GitHub/dl/3_convert_and_validate_fixed_trees.py --data_dir /lingshan/disk3/subonan/TNG50+100-1-Dark --min_particle 500 --min_mass 7.17e7 --out_dir /lingshan/disk3/subonan/TNG50+100-1-Dark_Small
 ```
 
-The old `3_convert_full_trees_to_fixed_dat.py` and `4_validate_fixed_trees.py` remain unchanged legacy/reference entry points. They retain their historical interfaces and mass-filter behaviour. They are not part of the normal three-stage workflow. The new combined command has no `--overwrite` and no `--min-mass-msun` option: every fixed `.dat` file named by the current manifest is converted again and replaces the current-manifest product after all conversions and validations succeed.
 
 ## Selector outputs and full-box provenance
 
@@ -97,13 +98,13 @@ Products are direct children of the configured data directory or of its fixed-tr
 | `selected_halos_z0_dark.txt` | Simulation key and original z = 0 group ID |
 | `selected_subhalos_z0_dark.txt` | Simulation key and z = 0 primary-subhalo ID |
 | `sublink_full_dark/` | Suite-prefixed raw SubLink HDF5 trees |
-| `fixed_trees_large_spin_dark/` | Suite-prefixed corrected `.dat` trees and conversion/validation products |
-| `fixed_trees_large_spin_dark/id_lookup_original.csv` | Original manifest IDs for auditability |
-| `fixed_trees_large_spin_dark/id_lookup_large_dark.csv` | Model-facing IDs with the TNG100 offset |
-| `fixed_trees_large_spin_dark/id_lookup_large_dark.txt` | File index, suite key, and raw basename lookup |
-| `fixed_trees_large_spin_dark/conversion_summary.json` | Conversion policy, manifest identity, counts, and per-file details |
-| `fixed_trees_large_spin_dark/validation_report.json` | Fixed-tree and lookup validation results |
-| `fixed_trees_large_spin_dark/validation_errors.txt` | Human-readable validation diagnostics |
+| `fixed_trees/` | Suite-prefixed corrected `.dat` trees and conversion/validation products |
+| `fixed_trees/id_lookup_original.csv` | Original manifest IDs for auditability |
+| `fixed_trees/id_lookup_large_dark.csv` | Model-facing IDs with the TNG100 offset |
+| `fixed_trees/id_lookup_large_dark.txt` | File index, suite key, and raw basename lookup |
+| `fixed_trees/conversion_summary.json` | Conversion policy, manifest identity, counts, and per-file details |
+| `fixed_trees/validation_report.json` | Fixed-tree and lookup validation results |
+| `fixed_trees/validation_errors.txt` | Human-readable validation diagnostics |
 
 The API key is read from `TNG_API_KEY`. The workflow requires Python 3 with `numpy`, `h5py`, `requests`, `urllib3`, and `tqdm`; raw downloads use `wget`.
 

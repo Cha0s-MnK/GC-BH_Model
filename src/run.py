@@ -56,7 +56,6 @@ if not DATA_DIR.is_dir():
 SNAPS_PATH = DATA_DIR / "snaps2redshifts_tng50_1_dark.txt"
 DEFAULT_TREE_DIR = DATA_DIR / "fixed_trees"
 if not SNAPS_PATH.exists(): SNAPS_PATH = DATA_DIR / "snaps2redshifts.txt"
-if not DEFAULT_TREE_DIR.exists(): DEFAULT_TREE_DIR = DATA_DIR / "fixed_trees_large_spin"
 TREE_LOOKUP_BASENAME = "id_lookup_large_dark.csv"
 for _required_path, _label, _kind in (
     (SRC_DIR, "source directory", "dir"),
@@ -86,10 +85,10 @@ from evo import (  # noqa: E402
     STAT_SUNK_GC,
     STAT_WANDER,
     evolve_single_halo,
-    read_haloevo_mpb,
     BuildFrozenGalaxyProfile,
     TidalReleaseRadiusKpc,
 )
+import satellite as sat_model  # noqa: E402
 from config import *  # noqa: E402
 
 N_S_DEFAULT = 2.0
@@ -440,7 +439,7 @@ def _check_project_layout(
     if not effective_tree_dir.is_dir():
         raise FileNotFoundError(
             f"Expected fixed-tree input directory not found: {effective_tree_dir}. "
-            f"The runner uses the bundled repository layout under {PROJECT_ROOT}."
+            "Reconvert raw trees with dl and point --tree-dir to the generated directory."
         )
     _tree_file_map(str(effective_tree_dir.resolve()))
     return DATA_DIR, effective_tree_dir
@@ -1106,7 +1105,7 @@ def _build_halo_summary_by_z_table(
     output_redshifts = [float(FinalZ)] + [check_finite_non_negative(float(z), name="Output redshift z_out") for z in out_redshifts]
     unique_hids = np.unique(hid)
     mpb_by_halo = {
-        int(hid0): read_haloevo_mpb(_tree_file_for_halo(tree_dir, int(hid0)))
+        int(hid0): sat_model.main_branch(_tree_file_for_halo(tree_dir, int(hid0)))
         for hid0 in unique_hids
     }
 
@@ -1172,21 +1171,6 @@ def _nearest_snap(z_form: np.ndarray, z_snap: np.ndarray) -> np.ndarray:
     return out
 
 
-def _legacy_tree_file_map(tree_dir: Path) -> Dict[int, str]:
-    mapping: Dict[int, str] = {}
-    for path in sorted(tree_dir.iterdir()):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in (".txt", ".dat"):
-            continue
-        try:
-            hid = _coerce_tree_id(path.stem)
-        except ValueError:
-            continue
-        mapping[int(hid)] = str(path)
-    return mapping
-
-
 @lru_cache(maxsize=None)
 def _tree_file_map(tree_dir_str: str) -> Dict[int, str]:
     tree_dir = Path(tree_dir_str)
@@ -1205,15 +1189,13 @@ def _tree_file_map(tree_dir_str: str) -> Dict[int, str]:
                     raise FileNotFoundError(f"Tree lookup references missing fixed tree: {path}")
                 if hid in mapping:
                     raise RuntimeError(f"Duplicate halo_id_z0 {hid} in tree lookup {lookup_path}")
+                sat_model.history_for(path)
                 mapping[hid] = str(path)
         if not mapping:
             raise RuntimeError(f"Tree lookup exists but contains no usable rows: {lookup_path}")
         return mapping
 
-    mapping = _legacy_tree_file_map(tree_dir)
-    if not mapping:
-        raise RuntimeError(f"No usable fixed-tree files were found under {tree_dir}")
-    return mapping
+    raise FileNotFoundError(f"Missing tree manifest {lookup_path}. Reconvert the original HDF5 trees.")
 
 
 def _tree_file_for_halo(tree_dir: Path, halo_id: int) -> Path:
@@ -1279,15 +1261,6 @@ def _read_full_tree_numeric(tree_path: Path) -> np.ndarray:
     return arr
 
 
-def _mpb_branch_id(tree_rows: np.ndarray) -> int:
-    """Return the shared project MPB branch ID for fixed-tree rows."""
-
-    rows = np.asarray(tree_rows, dtype=object)
-    if rows.ndim != 2 or rows.shape[0] == 0 or rows.shape[1] < 4:
-        raise ValueError("Cannot identify the MPB branch from an empty or malformed fixed tree.")
-    return fixed_tree_mpb_branch_id(rows[:, 0], rows[:, 3])
-
-
 def ValidateExSituMode(*, Mode: str) -> str:
     """Reject unknown modes before formation, worker, or event work begins."""
     if Mode not in ("const", "tide"):
@@ -1330,8 +1303,8 @@ def BuildImportProfiles(*, Event: BranchMergerEvent):
         ),
     )
 
-def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: set[int] | None = None, *, ExSituMode: str = "const") -> Dict[int, BranchMergerEvent]:
-    """Build branch-merger events from fixed-tree descendant IDs."""
+def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: set[int] | None = None, *, ExSituMode: str = "const", history_root: int) -> Dict[int, BranchMergerEvent]:
+    """Build branch-merger events from unfiltered SubLink descendant IDs."""
 
     ExSituMode = ValidateExSituMode(Mode=ExSituMode)
     rows = np.asarray(tree_rows, dtype=object)
@@ -1340,7 +1313,7 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
     _check_array(np.asarray(rows[:, 0], dtype=float), "fixed-tree halo log mass")
     _check_array(np.asarray(rows[:, 5], dtype=float), "fixed-tree redshift", non_negative=True)
     _check_array(np.asarray(rows[:, 6:9], dtype=float), "fixed-tree spin components")
-    mpb_branch = _mpb_branch_id(rows)
+    mpb_branch = int(history_root)
     required = {int(v) for v in required_branches} if required_branches is not None else None
     by_subhalo: Dict[int, List[np.ndarray]] = {}
     for row in rows:
@@ -1361,54 +1334,12 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
         desc_id = _coerce_tree_id(terminal[4])
         candidates = [np.asarray(candidate, dtype=object) for candidate in by_subhalo.get(desc_id, [])]
         candidates = [candidate for candidate in candidates if _coerce_tree_id(candidate[3]) != branch_id]
-        if len(candidates) > 1:
-            terminal_z = float(terminal[5])
-            before_or_at = [
-                candidate
-                for candidate in candidates
-                if float(candidate[5]) <= terminal_z + 1.0e-10
-            ]
-            if before_or_at:
-                candidates = sorted(before_or_at, key=lambda candidate: float(candidate[5]), reverse=True)[:1]
-            else:
-                candidates = sorted(candidates, key=lambda candidate: abs(float(candidate[5]) - terminal_z))[:1]
-        if len(candidates) == 1:
-            recipient = np.asarray(candidates[0], dtype=object)
-            recipient_branch = _coerce_tree_id(recipient[3])
-            z_merge = float(recipient[5])
-            recipient_logmh = float(recipient[0])
-        else:
-            # Some fixed trees omit the direct descendant row when a satellite
-            # falls below the retained-tree mass threshold.  The only retained
-            # descendant frame available for continuing its survivors is then
-            # the MPB descendant at, or nearest to, the terminal branch redshift.
-            recipient_branch = int(mpb_branch)
-            z_merge = float(terminal[5])
-            mpb_rows = rows[np.array([_coerce_tree_id(value) == int(mpb_branch) for value in rows[:, 3]], dtype=bool)]
-            mpb_physical_rows = np.asarray(
-                [
-                    [
-                        float(row[0]),
-                        float(row[5]),
-                        float(row[6]),
-                        float(row[7]),
-                        float(row[8]),
-                    ]
-                    for row in mpb_rows
-                ],
-                dtype=float,
-            )
-            recipient_logmh, available = _interpolate_mpb_logmh_at_redshift(mpb_physical_rows, z_merge)
-            if not available:
-                mpb_redshift = np.asarray(mpb_physical_rows[:, 1], dtype=float)
-                if len(mpb_redshift) == 0:
-                    raise ValueError(
-                        f"Branch {branch_id} has no retained descendant row for subhalo {desc_id}, "
-                        "and the MPB branch has no usable rows."
-                    )
-                # The nearest MPB row supplies recipient mass only; the source terminal row supplies merger time.
-                nearest = int(np.argmin(np.abs(mpb_redshift - z_merge)))
-                recipient_logmh = float(mpb_rows[nearest, 0])
+        if len(candidates) != 1:
+            raise ValueError(f"Unresolved or ambiguous descendant {desc_id} on branch {branch_id}")
+        recipient = candidates[0]
+        recipient_branch = _coerce_tree_id(recipient[3])
+        z_merge = float(recipient[5])
+        recipient_logmh = float(recipient[0])
         z_merge = check_finite_non_negative(z_merge, name="Branch merger redshift")
         recipient_logmh = check_finite(recipient_logmh, name="Recipient halo log mass")
         recipient_mhalo_msun = check_finite_positive(10.0 ** recipient_logmh, name="Recipient halo mass")
@@ -1418,12 +1349,7 @@ def _branch_merger_events_by_source(tree_rows: np.ndarray, required_branches: se
         RecipientSpinSamples = ()
         if ExSituMode == "tide":
             SourceSpinComponents = tuple(float(Value) for Value in terminal[6:9])
-            if len(candidates) == 1:
-                RecipientSpinSamples = ((z_merge, *(float(Value) for Value in recipient[6:9])),)
-            else:
-                RecipientSpinSamples = tuple(
-                    (float(Row[5]), *(float(Value) for Value in Row[6:9])) for Row in mpb_rows
-                )
+            RecipientSpinSamples = ((z_merge, *(float(Value) for Value in recipient[6:9])),)
         events[branch_id] = BranchMergerEvent(
             source_branch_id=int(branch_id),
             recipient_branch_id=int(recipient_branch),
@@ -1536,8 +1462,7 @@ def _build_ismpb_flags(
     flags = np.zeros(len(all_rows), dtype=int)
 
     for hz0 in np.unique(hid):
-        tree_rows = _read_full_tree_numeric(_tree_file_for_halo(tree_dir, int(hz0)))
-        mpb_branch = _mpb_branch_id(tree_rows)
+        mpb_branch = sat_model.root(_tree_file_for_halo(tree_dir, int(hz0)))
         idx = np.where(hid == hz0)[0]
         flags[idx] = np.asarray(branch_ids_arr[idx] == int(mpb_branch), dtype=int)
 
@@ -1606,7 +1531,7 @@ def _write_halo_tree_lookup(output_dir: Path, tree_dir: Path, halo_ids: np.ndarr
 
 
 def _build_mpb_csv_from_trees(tree_dir: Path, halo_ids: np.ndarray, z_snap: np.ndarray, out_csv: Path) -> None:
-    """Flatten the fixed trees into the compact MPB table used by plotting.
+    """Flatten the full root histories into the compact MPB table used by plotting.
 
     The plotting script only needs the host id, snapshot number, halo mass, and
     spin vector, so this CSV is much smaller than re-reading the full trees
@@ -1620,18 +1545,18 @@ def _build_mpb_csv_from_trees(tree_dir: Path, halo_ids: np.ndarray, z_snap: np.n
             tfile = _tree_file_for_halo(tree_dir, int(hid))
         except FileNotFoundError:
             continue
-        for vals in _read_full_tree_numeric(tfile):
-            z = check_finite_non_negative(float(vals[5]), name="fixed-tree redshift")
+        for log_mass, redshift, sx, sy, sz in sat_model.main_branch(tfile):
+            z = check_finite_non_negative(float(redshift), name="fixed-tree redshift")
             snap = int(np.argmin(np.abs(z_snap - z)))
             rows.append(
                 {
                     "subhalo_id_z0": int(hid),
                     "SnapNum": int(snap),
                     "Redshift": float(z),
-                    "logMh_msun_h": check_finite(float(vals[0]), name="fixed-tree halo log mass"),
-                    "SubhaloSpin_x": check_finite(float(vals[6]), name="fixed-tree spin x"),
-                    "SubhaloSpin_y": check_finite(float(vals[7]), name="fixed-tree spin y"),
-                    "SubhaloSpin_z": check_finite(float(vals[8]), name="fixed-tree spin z"),
+                    "logMh_msun_h": check_finite(float(log_mass), name="fixed-tree halo log mass"),
+                    "SubhaloSpin_x": check_finite(float(sx), name="fixed-tree spin x"),
+                    "SubhaloSpin_y": check_finite(float(sy), name="fixed-tree spin y"),
+                    "SubhaloSpin_z": check_finite(float(sz), name="fixed-tree spin z"),
                 }
             )
     df = pd.DataFrame(rows, columns=[
@@ -2110,7 +2035,7 @@ def _required_branch_events(tree_rows: np.ndarray, initial_branches: set[int], m
         missing = required.difference(events.keys()).difference({int(mpb_branch)})
         if not missing:
             return events
-        new_events = _branch_merger_events_by_source(tree_rows, missing, ExSituMode=ExSituMode)
+        new_events = _branch_merger_events_by_source(tree_rows, missing, ExSituMode=ExSituMode, history_root=mpb_branch)
         unresolved = missing.difference(new_events.keys())
         if unresolved:
             unresolved_preview = ", ".join(str(branch) for branch in sorted(unresolved)[:10])
@@ -2207,6 +2132,7 @@ def _evolve_one_segmented_branch_task(
     RHMode: str = "none",
     DisruptMode: str = "rho_h",
     SMSOptions: dict | None = None,
+    physical_branch,
 ) -> SegmentedBranchResult:
     """Evolve one branch after all of its child branch results are available."""
 
@@ -2443,7 +2369,12 @@ def _evolve_one_segmented_branch_task(
             ns_tag,
             branch_id=branch,
         )
-        _write_branch_tree(tree_segment, tree_rows_arr, branch, ExactValues=EddingtonMode == "episodic")
+        # A small intermediate recipient can have no eligible growth nodes.
+        # Use inert (-1) progenitors in that case, never fabricate a BH episode.
+        episode_rows = tree_rows_arr
+        if not np.any(tree_rows_arr[:,3] == branch):
+            episode_rows = physical_branch
+        _write_branch_tree(tree_segment, episode_rows, branch, ExactValues=EddingtonMode == "episodic")
         depos_segment = _tmp_product_path(
             tmp_work_dir_p,
             "depos_branch",
@@ -2465,6 +2396,8 @@ def _evolve_one_segmented_branch_task(
             depos_path=depos_segment,
             gcfin_path=gcfin_segment,
             haloevo_path=tree_segment,
+            BackgroundRows=np.asarray(
+                physical_branch[:, [0,5,6,7,8]], dtype=float),
             sersic_n=float(ns),
             final_redshift=float(final_redshift),
             eddington_ratio=float(eddington_ratio),
@@ -2639,7 +2572,7 @@ def _evolve_one_segmented_branch_task(
         SMSBranch=None if SMSState is None else {
             "HaloIdZ0": hz0_i, "BranchId": branch,
             "StartGyr": min(Redshift2CosmicAge(z=float(Row[5]), time_unit="Gyr")
-                            for Row in tree_rows_arr if int(Row[3]) == branch),
+                            for Row in physical_branch if int(Row[3]) == branch),
             "EndGyr": t_branch_final, "Terminal": bool(TerminalBranch),
             "Episodes": list(AccretionEpisodes), "CentralHistory": cumulative,
             "Eddington": eddington_ratio, "EddingtonMode": EddingtonMode,
@@ -2671,6 +2604,7 @@ def _evolve_one_segmented_halo_task(
     DisruptMode: str = "rho_h",
     SMSOptions: dict | None = None,
     SMSBirths: dict | None = None,
+    fixed_file,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[dict], Dict[float, float], float]:
     """Evolve one halo with dependency-aware branch continuation."""
 
@@ -2692,7 +2626,6 @@ def _evolve_one_segmented_halo_task(
     _check_array(np.asarray(halo_rows_arr[:, 9], dtype=float), f"halo {int(hz0)} initial GC radii", positive=True)
     t_z0 = float(Redshift2CosmicAge(0.0, time_unit="Gyr"))
 
-    mpb_branch = _mpb_branch_id(tree_rows_arr)
     initial_by_branch: Dict[int, List[dict]] = {}
     local_position_by_global = {int(global_index): pos for pos, global_index in enumerate(halo_global_indices_arr)}
     for global_index, row, branch_id in zip(halo_global_indices_arr, halo_rows_arr, branch_ids_arr):
@@ -2704,11 +2637,12 @@ def _evolve_one_segmented_halo_task(
             State["M_IMBH_current"] = State["SMSRecord"]["BHBirthMassMsun"]
         initial_by_branch.setdefault(int(branch_id), []).append(State)
 
+    physical_rows, mpb_branch = sat_model.tracks(sat_model.read(fixed_file), initial_by_branch)
     # Cut future merger edges, keeping their live branches as independent endpoint roots.
     events_by_source = {
         Source: Event
         for Source, Event in _required_branch_events(
-            tree_rows_arr, set(initial_by_branch.keys()), mpb_branch, ExSituMode=ExSituMode,
+            physical_rows, set(initial_by_branch.keys()), mpb_branch, ExSituMode=ExSituMode,
         ).items()
         if Event.z_merge >= FinalZ
     }
@@ -2741,6 +2675,7 @@ def _evolve_one_segmented_halo_task(
                 for child in child_ids
             ],
             "tree_rows": tree_rows_arr,
+            "physical_branch": physical_rows[physical_rows[:, 3] == branch],
             "mpb_branch": int(mpb_branch),
             "branch_final_redshift": (
                 float(events_by_source[int(branch)].z_merge)
@@ -3066,6 +3001,7 @@ def _run_single_ns_pipeline(
                 halo_rows=np.array(all_rows[idx, :], dtype=object, copy=True),
                 branch_ids=np.array(branch_ids[idx], dtype=np.int64, copy=True),
                 tree_rows=_read_full_tree_numeric(_tree_file_for_halo(tree_dir, int(hz0))),
+                fixed_file=_tree_file_for_halo(tree_dir, int(hz0)),
                 ns=float(ns),
                 ns_tag=ns_tag,
                 tmp_work_dir=str(tmp_gcini_dir),
@@ -3103,6 +3039,7 @@ def _run_single_ns_pipeline(
                     halo_rows=np.array(all_rows[idx, :], dtype=object, copy=True),
                     branch_ids=np.array(branch_ids[idx], dtype=np.int64, copy=True),
                     tree_rows=_read_full_tree_numeric(_tree_file_for_halo(tree_dir, int(hz0))),
+                    fixed_file=_tree_file_for_halo(tree_dir, int(hz0)),
                     ns=float(ns),
                     ns_tag=ns_tag,
                     tmp_work_dir=str(tmp_gcini_dir),
@@ -3250,7 +3187,7 @@ def main() -> None:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         allow_abbrev=False,)
     parser.add_argument("--output", type=Path, default=None, help="Output directory.")
-    parser.add_argument("--tree-dir", type=Path, default=None, help="Optional fixed-tree input directory. Defaults to data/fixed_trees, falling back to fixed_trees_large_spin.")
+    parser.add_argument("--tree-dir", type=Path, default=None, help="Converted tree directory including the history/ files.")
     parser.add_argument(
         "--clear-output",
         type=int,
@@ -3507,6 +3444,8 @@ def main() -> None:
             float(np.max(finite_central_warning_values)) if len(finite_central_warning_values) else 0.0
         )
         metadata = {
+            "branch_history": "SubLink full descendants, peak background excluding flagged outliers",
+            "growth_filter": "branch-wise 3-node despike (max>1e10 Msun and max/min>10), then monotonic",
             "r_h": args.RHMode,
             "disrupt": args.DisruptMode,
             "r_h_final_pc_definition": "Current effective 3D half-mass radius; zero for terminal or naked-BH rows.",
@@ -3660,7 +3599,7 @@ def main() -> None:
                                "NSCDefinition": "Ordinary stars within 6 pc. Live products collapse on entry to the 1 pc sink.",
                                "NuclearMerger": "Collapse at min(natural lifetime, arrival). A carrier merges at the 1 pc sink with its actual BH mass.",
                                "ApertureRadiusMode": "Last causal orbit sample in the owning branch; exact at synchronized outputs."}
-        metadata["ExportNodes"] = SMSOptions is not None or os.getenv("GCBH_NODES") == "1"
+        metadata["ExportNodes"] = True
         metadata["FastWinds"] = FastWinds
         metadata["FormationSeed"] = args.seed
         metadata["ReplayRedshift"] = os.getenv("GCBH_REPLAY_Z")

@@ -32,5 +32,8 @@ b[["file_index", "halo_id_z0", "bin", "log_mass_msun", "w"]].to_csv(
 a.set_index("fixed_tree_basename", drop=False).loc[b.fixed_tree_basename].to_csv(
     p / "id_lookup_large_dark.csv", index=False
 )
+(p / "history").mkdir()
 for f in b.fixed_tree_basename:
+    history = Path("history") / Path(f).with_suffix(".npz")
+    shutil.copyfile(d / history, p / history)
     shutil.copyfile(d / f, p / f)

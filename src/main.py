@@ -30,6 +30,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
+import satellite as sat_model
 from config import *
 
 #use same cosmology as Illustris
@@ -52,7 +53,7 @@ def _build_arg_parser():
         "--tree-dir",
         type=Path,
         default=None,
-        help="Optional fixed-tree directory. Defaults to fixed_trees, falling back to fixed_trees_large_spin.",
+        help="Converted tree directory including the history/ files.",
     )
     parser.add_argument(
         "--output-dir",
@@ -139,7 +140,6 @@ output_dir = args.output_dir.resolve()
 output_dir.mkdir(parents = True, exist_ok = True)
 
 treedir = args.tree_dir.resolve() if(args.tree_dir is not None) else (data_dir / "fixed_trees")
-if args.tree_dir is None and not treedir.exists(): treedir = data_dir / "fixed_trees_large_spin"
 if(not treedir.exists()):
     raise FileNotFoundError("Required Gao+2024 input path not found: " + str(treedir))
 
@@ -513,21 +513,6 @@ class HaloCandidate:
     traversal_index: int
 
 
-def _legacy_tree_entries(tree_dir):
-    tree_entries = []
-    for path in sorted(tree_dir.iterdir()):
-        if(not path.is_file()):
-            continue
-        if(path.suffix.lower() not in (".txt", ".dat")):
-            continue
-        try:
-            hid = int(parse_exact_int64(path.stem, name="fixed-tree halo ID"))
-        except ValueError:
-            continue
-        tree_entries.append(TreeEntry(halo_id_z0 = hid, path = path))
-    return tree_entries
-
-
 def _iter_tree_files(tree_dir):
     lookup_path = tree_dir / TREE_LOOKUP_BASENAME
     if(lookup_path.is_file()):
@@ -546,15 +531,13 @@ def _iter_tree_files(tree_dir):
                 if(hid in seen_halo_ids):
                     raise RuntimeError("Duplicate halo_id_z0 " + str(hid) + " in tree lookup " + str(lookup_path))
                 seen_halo_ids.add(hid)
+                sat_model.history_for(tree_path)
                 tree_entries.append(TreeEntry(halo_id_z0 = hid, path = tree_path))
         if(len(tree_entries) == 0):
             raise RuntimeError("Tree lookup exists but contains no usable rows: " + str(lookup_path))
         return tree_entries
 
-    tree_entries = _legacy_tree_entries(tree_dir)
-    if(len(tree_entries) == 0):
-        raise RuntimeError("No usable fixed-tree files were found under " + str(tree_dir))
-    return tree_entries
+    raise FileNotFoundError(f"Missing tree manifest {lookup_path}. Reconvert the original HDF5 trees.")
 
 
 def _select_halos_by_mass_bins(candidates, n_bins, log_mh_min, log_mh_max):
@@ -620,7 +603,7 @@ def _select_halos_by_mass_bins(candidates, n_bins, log_mh_min, log_mh_max):
     return selected_candidates, fallback_bins, missing_bins, selected_log_masses
 
 
-def loadTree(tree_path, descendants=None):
+def loadTree(tree_path):
     log_mh = []
     first_prog_id = []
     subhalo_id = []
@@ -696,8 +679,6 @@ def loadTree(tree_path, descendants=None):
             log_mh.append(parsed[0])
             first_prog_id.append(parsed[1])
             subhalo_id.append(parsed[2])
-            if descendants is not None:
-                descendants[parsed[2]] = parsed[4]
             branch_id.append(parsed[3])
             redshift.append(parsed[5])
             sx = parsed[6]
@@ -727,7 +708,7 @@ def loadTree(tree_path, descendants=None):
     redshift = np.asarray(redshift, dtype = float)
     spin_norm = np.asarray(spin_norm, dtype = float)
 
-    mpb_branch_id = fixed_tree_mpb_branch_id(log_mh, branch_id)
+    mpb_branch_id = sat_model.root(tree_path)
     main_mask = branch_id == mpb_branch_id
     if(np.any(main_mask)):
         msub_z0_msun = float(np.max(mass_msun[main_mask]))
@@ -795,17 +776,21 @@ else:
     )
     formation_tree_entries = [candidate.tree_entry for candidate in selected_candidates]
 
-NodeFile = None
-if SMSOptions is not None or os.getenv("GCBH_NODES") == "1":
-    NodeFile = (output_dir / "nodes.csv").open("w")
-    NodeWriter = csv.writer(NodeFile)
-    NodeWriter.writerow("halo,node,branch,z,mh,sm,feh,re,gas,descendant".split(","))
+NodeFile = (output_dir / "nodes.csv").open("w", newline="")
+NodeWriter = csv.writer(NodeFile)
+NodeWriter.writerow(("halo,node,branch,z,mh,sm,feh,re,gas," + sat_model.NODE_EXTRA).split(","))
 for tree_entry in formation_tree_entries:
     hid_num = int(tree_entry.halo_id_z0)
     tree_path = tree_entry.path
-    descendants = {} if NodeFile else None
-    m, fp, subid, redshifts, jsp, mpi, msub_z0, mpbi = loadTree(tree_path, descendants)
-    if(len(m) == 0):
+    m, fp, subid, redshifts, jsp, mpi, msub_z0, mpbi = loadTree(tree_path)
+    history = sat_model.read(tree_path)
+    loc = sat_model.indices(history, subid)
+    if (not np.array_equal(history["MainLeafProgenitorID"][loc], mpi)
+            or not np.allclose(history["mass"][loc], m, rtol=2e-8)
+            or history["despiked"][loc].any()):
+        raise ValueError(f"Mismatched formation and physical nodes in {tree_path}")
+    if len(m) == 0:
+        sat_model.write_nodes(NodeWriter, history, hid_num, [], [], [], [], [], FinalZ)
         continue
 
     num_run += 1
@@ -866,12 +851,14 @@ for tree_entry in formation_tree_entries:
             clusters.extend(clusterFormation(Mg, mass, znow, metallicity, SM, is_mpb, subid[i], jj, mpi[i], i, Re, "Gao+2024", fit=fit))
             continue
 
-    if NodeFile:
-        for i in np.flatnonzero(redshifts >= FinalZ):
-            z = redshifts[i]
-            ReNode = calcRe(m[i]/1e9, Redshift2CosmicAge(z), jsp[i]*1e3/ReducedH0) if jsp[i]>0 else np.nan
-            NodeWriter.writerow([hid_num,subid[i],mpi[i],z,m[i],sm_arr[i],
-                gSMMR(sm_arr[i],z)+galaxy_scatter[int(mpi[i])],ReNode,Gas[i],descendants[subid[i]]])
+    metal = np.zeros(len(m))
+    sizes = np.zeros(len(m))
+    for i in np.flatnonzero(redshifts >= FinalZ):
+        z = redshifts[i]
+        metal[i] = gSMMR(sm_arr[i], z) + galaxy_scatter[int(mpi[i])]
+        sizes[i] = calcRe(m[i]/1e9, Redshift2CosmicAge(z), jsp[i]*1e3/ReducedH0) if jsp[i]>0 else np.nan
+    sat_model.write_nodes(NodeWriter, history, hid_num, subid, sm_arr, Gas, metal, sizes, FinalZ)
+    del history
     for gc_uid, cluster in enumerate(clusters, start=1):
         cluster.gc_uid = gc_uid
 
@@ -944,5 +931,5 @@ for tree_entry in formation_tree_entries:
                     **SMSBirth,
                 })
 allcat.close()
-if NodeFile: NodeFile.close()
+NodeFile.close()
 print("all done!")

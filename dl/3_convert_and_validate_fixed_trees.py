@@ -25,6 +25,7 @@ import h5py
 import numpy as np
 
 import _common
+import branch_history
 
 
 HEADER = (
@@ -281,11 +282,13 @@ def load_raw_nodes(
 
 
 def correct_branch(branch: list[HaloNode]) -> list[HaloNode]:
-    """Apply the existing monotonic main-branch mass correction."""
+    """Apply per-branch despiking before the monotonic growth cut."""
 
     if not branch:
         return []
     branch = sorted(branch, key=lambda node: node.redshift, reverse=True)
+    bad = branch_history.spikes([node.mass_msun for node in branch])
+    branch = [node for node, skip in zip(branch, bad) if not skip]
     corrected = [branch[0]]
     i = 0
     while i <= len(branch) - 1:
@@ -695,6 +698,12 @@ def main() -> None:
             corrected_nodes = convert_nodes(nodes)
             staged_path = stage_dir / row["fixed_tree_basename"]
             write_fixed_tree(staged_path, corrected_nodes)
+            particle_mass = float(_common.TNG_DM_PARTICLE_MASS_MSUN[sim_key])
+            def resolved(handle, mass):
+                return (mass / particle_mass >= args.min_particle) | (mass >= args.min_mass)
+            inputs = raw_path, staged_path, snap_tables[sim_key], float(spec["h"]), resolved
+            removed = branch_history.save_history(*inputs)
+            branch_history.validate_history(*inputs)
             per_suite[sim_key]["converted"] += 1
             per_suite[sim_key]["replaced_existing"] += int(
                 (fixed_tree_dir / row["fixed_tree_basename"]).exists()
@@ -710,6 +719,7 @@ def main() -> None:
                     "raw_tree_basename": row["raw_tree_basename"],
                     "fixed_tree_basename": row["fixed_tree_basename"],
                     "raw_rows_after_prefilter": len(nodes),
+                    "despiked_rows": removed,
                     "corrected_rows_written": len(corrected_nodes),
                     "unique_main_leaf_ids": len({node.main_leaf_id for node in nodes}),
                 }
@@ -775,6 +785,10 @@ def main() -> None:
 
         commit_names = [row["fixed_tree_basename"] for row in rows]
         commit_names.extend(["id_lookup_original.csv", "id_lookup_large_dark.csv", "id_lookup_large_dark.txt"])
+        (fixed_tree_dir / "history").mkdir(exist_ok=True)
+        for row in rows:
+            name = row["fixed_tree_basename"]
+            branch_history.history_path(stage_dir / name).replace(branch_history.history_path(fixed_tree_dir / name))
         for name in commit_names:
             (stage_dir / name).replace(fixed_tree_dir / name)
         summary["committed"] = True

@@ -1,5 +1,7 @@
 # GC-BH_Model
 
+**2026-12-28 · [Satellite 数据迁移与运行](dl/SATELLITES.md)**　默认启用完整 SubLink 历史和分支 despike。现有 HDF5 可以复用，旧九列树需重建。示例中的 --tree-dir 必须指向新输入，运行时使用新输出目录。
+
 With --SMS the model exports nodes.csv including integer descendant IDs, unmodified birth masses, orbits, event histories and bolometric luminosities. Remove both temperature flags from older commands. GC-SMS_LRD handles spectra and mass redistribution. No EMS boost enters dynamics.
 
 **中文更新与运行基线见 [AI/STATE.md](AI/STATE.md)**。开发前阅读 [导航](AI/INDEX.md) 和 [项目约定](AI/PROJ.md)。所有更新直接在 main 维护，同次提交同步更新上述三份文档，新增功能必须写入 STATE。
@@ -16,7 +18,7 @@ This repository is the current working branch derived from `/home/subonan/Gao+20
 
 The original Python-plus-Fortran split has been replaced by an active Python evolution path centred on `src/evo.py`. Relative to `/home/subonan/Gao+2024`, the current workflow always uses the evolving-host background with analytical background-density evaluation and exposes timestep controls, one selected Sérsic index through `--N_S`, the optional `--r_h` structural evolution and `--disrupt` direct-disruption criteria, and a redshift-list interface for extra central NSC/BH summary outputs directly through `src/run.py`, while keeping the formation stage tied to the Gao-style tree and GC catalogue logic. All branches use dynamic branch imports: `--ex-situ const` (default) releases live child GCs and wandering BHs at `0.5 Rvir`; `tide` assigns each survivor a circular-Jacobi tidal-release radius at the same merger epoch, and child central BH states plus all deposited stellar channels in every complete radial bin whose inner edge is below $6\,\mathrm{pc}$ are imported at branch merger into the descendant's central $0$--$1\,\mathrm{pc}$ bin, including the bin crossing the $6\,\mathrm{pc}$ aperture. The physical simulation stops at `--final_z` (default `0.0`), and optional summary redshifts are restricted to epochs reached by that run. The current pipeline is also easier to inspect and compare because one command now rebuilds formation catalogues, runs halo-by-halo evolution, and writes one flat set of outputs.
 
-During evolution, halo mass and the scalar halo-spin magnitude are interpolated between MPB snapshots in cosmic time. The spin components are converted to the model's scalar angular-momentum magnitude at each fixed-tree snapshot before this scalar interpolation; the components are not interpolated and renormalised by the evolution solver.
+During evolution, despiked peak mass and the scalar halo-spin magnitude are interpolated between physical branch snapshots in cosmic time. The spin components are converted to the model's scalar angular-momentum magnitude at each physical snapshot before this scalar interpolation; the components are not interpolated and renormalised by the evolution solver.
 
 ### IMBH extension
 
@@ -76,7 +78,7 @@ Future fixed-tree, formation, lookup, summary, and plot-output identifiers are p
 ## Repository Layout
 
 - `data/`: reference tables used by the model, plus the bundled fixed-tree sample. External corrected tree directories can also be supplied at runtime through `--tree-dir`.
-- `data/fixed_trees_large_spin/`: bundled Gao-compatible fixed-tree input set.
+- The old bundled nine-column trees alone do not contain the required physical links.
 - `src/main.py`: GC formation stage based on the Gao/Choksi-style model.
 - `src/evo.py`: active Python GC evolution solver.
 - `src/config.py`: IMBH fitting functions and shared model configuration used at GC formation.
@@ -98,7 +100,7 @@ Use a separate output directory for each `--fit` choice; the three example runs 
 /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py --help
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
-  --tree-dir /lingshan/disk3/czkong/TNG50-1-Dark_Virial/fixed_trees \
+  --tree-dir /lingshan/disk3/czkong/TNG50-1-Dark_Virial/fixed_trees_despiked \
   --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50vir_Eddington1_f0.1_Min1e5_p2-7.0_p3-0.5_z0_Rantala+2026 \
   --accretion-time 0.1 --Eddington-mode episodic --Eddington 1.0 --f_h const --final_z 0.0 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 256 --log-mh-min 10.0 --log-mh-max 16.0 \
@@ -107,7 +109,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   > ~/TNG50vir_Eddington1_f0.1_Min1e5_p2-7.0_p3-0.5_z0_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
-  --tree-dir /lingshan/disk3/czkong/TNG50-1-Dark_Virial/fixed_trees \
+  --tree-dir /lingshan/disk3/czkong/TNG50-1-Dark_Virial/fixed_trees_despiked \
   --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50vir_dyn0.1_Eddington1_f-scale_Min1e5_p2-7.0_p3-0.5_z1.9_Rantala+2026 \
   --accretion-time 0.1 --Eddington-mode episodic --Eddington 1.0 --f_h scale --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 256 --log-mh-min 10.0 --log-mh-max 16.0 \
@@ -125,7 +127,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   > ~/TNG50virRez300_Eddington0_Min1e5_MinHalo12_p2-7.0_p3-0.5_z0_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
-  --tree-dir /lingshan/disk3/czkong/TNG50+100+300-1-Dark_Virial/fixed_trees \
+  --tree-dir /lingshan/disk3/czkong/TNG50+100+300-1-Dark_Virial/fixed_trees_despiked \
   --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50+100+300vir_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_z1.9_Rantala+2026 \
   --accretion-time 0.01 --Eddington-mode episodic --Eddington 2.0 --final_z 1.9 --fit "Rantala+2026" --IMBH 1.0 --lg_cut-off_mass 7.0 --Mmin 1.0e5 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 8192 --log-mh-min 11.0 --log-mh-max 16.0 \
@@ -134,7 +136,7 @@ nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/s
   > ~/TNG50+100+300vir_e10_Eddington2_Min1e5_p2-7.0_p3-0.5_z1.9_Rantala+2026.log 2>&1 &
 
 nohup /home/software/miniconda3/envs/Cha0s/bin/python /home/czkong/GC-BH_Model/src/run.py \
-  --tree-dir /lingshan/disk3/czkong/TNG50+100+300-1-Dark_Virial/fixed_trees \
+  --tree-dir /lingshan/disk3/czkong/TNG50+100+300-1-Dark_Virial/fixed_trees_despiked \
   --clear-output 2 --output /lingshan/disk3/czkong/GC-BH_Model/TNG50+100+300vir_Eddington0.3_IMBH1_Min1e5_p2-7.0_p3-0.5_z1.9_Rantala+2026 \
   --Eddington-mode continuous --Eddington 0.3 --final_z 1.9 --fit "Rantala+2026" --Mmin 1.0e5 --IMBH 1.0 --lg_cut-off_mass 7.0 --N_S 2.0 --p2 7.0 --p3 0.5 --ts-m 0.2 --ts-r 0.2 \
   --run-all 1 --n-halos 8192 --log-mh-min 10.0 --log-mh-max 16.0 \
@@ -186,7 +188,7 @@ The active workflow no longer uses the legacy Gao `input.txt` interface. The mai
 
 ### Path and output control
 
-- `--tree-dir`: optional fixed-tree input directory; if omitted, the runner uses the bundled `data/fixed_trees_large_spin` inside this repository.
+- `--tree-dir` points to the converted directory with its lookup and history files. The default is `data/fixed_trees`.
 - Output-directory flag: destination directory for the whole run.
 - `--clear-output`: `0` requires an empty output directory; `1` asks before clearing; `2` clears without asking before writing fresh results.
 
@@ -194,7 +196,7 @@ The active workflow no longer uses the legacy Gao `input.txt` interface. The mai
 
 - `--p2`: GC formation-efficiency normalization in `M_GC = 3e-5 * p2 * M_gas / f_b`.
 - `--p3`: threshold in `((Delta M_h / M_h) / Delta t)` above which a formation event is triggered.
-- MPB-only switch: if `1`, form GCs only on the main progenitor branch; if `0`, include all retained branches in the fixed tree.
+- GC formation uses eligible growth nodes on every branch.
 - `--lg_cut-off_mass`: `log10(M_c / Msun)` for the Schechter cutoff mass in the GC initial-mass function.
 - `--fit`: formation-time IMBH mass prescription. The default is `Rantala+2026`; the other allowed values are `Vergara+2026conservative` and `Vergara+2026optimistic`. The Rantala choice retains the existing metallicity/surface-density calculation, while both Vergara choices use only the birth stellar cluster mass in the relations above.
 - `--f_h {const,time,scale}`: birth cluster-size mode in `src/run.py` and standalone `src/main.py`. `const` (default) keeps $f_h=0.125$. `time` uses $f_h=0.125+0.875[\max(t_{\rm birth},t_{10})-t_{10}]/(t_0-t_{10})$, with cosmic ages in Gyr from `config.Redshift2CosmicAge` and the shared model cosmology, not the elapsed cluster age or final output epoch. `scale` uses $f_h=[1+\min(z_{\rm birth},10)]^{-\ln8/\ln11}$. Both evolving modes give $f_h=0.125$ for $z_{\rm birth}\geq10$ and $f_h=1$ at $z_{\rm birth}=0$. These are phenomenological birth prescriptions; they do not expand bound clusters with the Universe. The factor multiplies the birth 3D half-mass radius once, changing surface density and the Rantala seed estimate at fixed birth mass; the two Vergara seed estimates are unchanged at fixed birth mass. With `--r_h evo`, the birth radius also initializes structural evolution; `--r_h none` retains its independent legacy disruption-density law. Legacy `--f_h evo` is rejected because its redshift-linear formula differs; use `scale` for new evolving runs or `time` for comparison, with distinct output directories and log names. Existing `evo` results and historical commands remain unchanged; `--r_h evo` remains valid.
@@ -453,7 +455,7 @@ Columns:
 - `lookback_depos_sampled_gyr`
 - `depos_time_match_delta_gyr`
 
-`logMh_z_msun` is the MPB halo mass at `z_out`, interpolated in linear halo mass versus cosmic time using the same monotonic MPB block convention as `src/evo.py`. During GC evolution, the scalar halo-spin magnitude is interpolated with the same cosmic-time convention. `halo_mass_available` is `0` and `logMh_z_msun` is `NaN` when the requested redshift lies outside the available MPB history for that halo.
+`logMh_z_msun` is the MPB halo mass at `z_out`, interpolated in linear halo mass versus cosmic time using instantaneous masses on the physical main branch. During GC evolution, the scalar halo-spin magnitude is interpolated with the same cosmic-time convention. `halo_mass_available` is `0` and `logMh_z_msun` is `NaN` when the requested redshift lies outside the available MPB history for that halo.
 `haloSummaryByZ` samples `M_NSC` from the closest deposited-profile time block, preferring the earlier cosmic time on ties; the three deposit diagnostics record that sampled block. Non-central IMBH inventories are not redshift-resolved in this table; use `M_IMBH_final_tot` in `haloSummary` for the `z = 0` total BH inventory.
 
 #### `central_events.csv`

@@ -11,14 +11,13 @@ import copy
 import csv
 import hashlib
 import json
-import math
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
 from pathlib import Path
 
+from rebuild_virial import build_pair
 import h5py
 import numpy as np
 
@@ -55,90 +54,6 @@ def WriteCsv(*, FilePath, Fields, Rows):
         Writer = csv.DictWriter(Handle, fieldnames=Fields)
         Writer.writeheader()
         Writer.writerows({Field: Row[Field] for Field in Fields} for Row in Rows)
-
-def BuildTree(*, RawPath, Row, SnapToZ, MinMass):
-    # Keep the raw node namespace. Links may name nodes excluded by the original
-    # correction convention; do not replace those links with invented IDs.
-    with h5py.File(RawPath, "r") as Handle:
-        Arrays = {Name: Handle[Name][()] for Name in (
-            "SubhaloMass", "SubhaloID", "FirstProgenitorID", "DescendantID",
-            "MainLeafProgenitorID", "SnapNum", "SubhaloSpin", "SubhaloLenType",
-            "SubfindID", "SubhaloGrNr",
-        )}
-    NodeCount = Arrays["SubhaloID"].size
-    if NodeCount == 0:
-        raise RuntimeError(f"Empty raw tree: {RawPath}")
-    for Name, Values in Arrays.items():
-        ExpectedShape = (NodeCount, 3) if Name == "SubhaloSpin" else (NodeCount, 6) if Name == "SubhaloLenType" else (NodeCount,)
-        if Values.shape != ExpectedShape:
-            raise RuntimeError(f"Invalid shape for {Name}: {RawPath}")
-        if Name not in ("SubhaloMass", "SubhaloSpin") and Values.dtype.kind not in "iu":
-            raise RuntimeError(f"Noninteger {Name}: {RawPath}")
-        if not np.all(np.isfinite(Values)):
-            raise RuntimeError(f"Non-finite {Name}: {RawPath}")
-    if (int(Arrays["SnapNum"][0]), int(Arrays["SubfindID"][0]), int(Arrays["SubhaloGrNr"][0])) != (99, Row["subhalo_id_z0"], Row["halo_id_z0"]):
-        raise RuntimeError(f"Root identity mismatch: {RawPath}")
-    if np.unique(Arrays["SubhaloID"]).size != NodeCount:
-        raise RuntimeError(f"Duplicate raw node IDs: {RawPath}")
-    if np.any(Arrays["SubhaloLenType"] < 0) or np.any(Arrays["SubhaloMass"] < 0):
-        raise RuntimeError(f"Negative particle count or mass: {RawPath}")
-    SnapNumbers = Arrays["SnapNum"].astype(np.int64)
-    if np.any((SnapNumbers < 0) | (SnapNumbers >= len(SnapToZ))):
-        raise RuntimeError(f"Invalid snapshot number: {RawPath}")
-    Redshifts = SnapToZ[SnapNumbers]
-    if np.any(~np.isfinite(Redshifts)) or np.any(Redshifts < 0):
-        raise RuntimeError(f"Invalid redshift: {RawPath}")
-    Masses = Arrays["SubhaloMass"].astype(np.float64) * 1e10 / 0.6774
-    # Resolution variants use a bound-node mass floor, not an OR condition
-    # with the original 500-TNG50-particle condition.
-    Mask = Arrays["SubhaloLenType"][:, 1] >= 500 if MinMass is None else Masses >= MinMass
-    Mask &= Arrays["FirstProgenitorID"] != -1
-    if np.any(~np.isfinite(Masses)) or np.any(Masses[Mask] <= 0):
-        raise RuntimeError(f"Invalid converted mass: {RawPath}")
-    Branches = defaultdict(list)
-    for Index in np.flatnonzero(Mask)[::-1]:
-        Node = (
-            float(Masses[Index]), int(Arrays["FirstProgenitorID"][Index]),
-            int(Arrays["SubhaloID"][Index]), int(Arrays["MainLeafProgenitorID"][Index]),
-            int(Arrays["DescendantID"][Index]), float(Redshifts[Index]),
-            *(float(Value) for Value in Arrays["SubhaloSpin"][Index]),
-        )
-        Branches[Node[3]].append(Node)
-    Corrected = []
-    for LeafId in sorted(Branches):
-        Branch = sorted(Branches[LeafId], key=lambda Node: Node[5], reverse=True)
-        Corrected.append(Branch[0])
-        CurrentIndex = 0
-        while CurrentIndex < len(Branch):
-            NextIndex = CurrentIndex + 1
-            while NextIndex < len(Branch) and Branch[NextIndex][0] < Branch[CurrentIndex][0]:
-                NextIndex += 1
-            if NextIndex < len(Branch):
-                Candidate = Branch[NextIndex]
-                Corrected.append((Candidate[0], Branch[CurrentIndex][2], *Candidate[2:]))
-            CurrentIndex = NextIndex
-    if not Corrected:
-        raise RuntimeError(f"No corrected nodes for selected host: {RawPath}")
-    if len({Node[2] for Node in Corrected}) != len(Corrected):
-        raise RuntimeError(f"Duplicate corrected node IDs: {RawPath}")
-    OutputBranches = defaultdict(list)
-    for Node in Corrected:
-        OutputBranches[Node[3]].append(Node)
-    for LeafId, OutputBranch in OutputBranches.items():
-        if any(Later[0] < Earlier[0] or Later[1] != Earlier[2] for Earlier, Later in zip(OutputBranch, OutputBranch[1:])):
-            raise RuntimeError(f"Invalid corrected branch: {RawPath}, leaf={LeafId}")
-    Header = "log10_mhalo_msun first_progenitor_id subhalo_id main_leaf_progenitor_id descendant_id redshift subhalo_spin_x subhalo_spin_y subhalo_spin_z\n"
-    Text = Header + "".join(
-        f"{math.log10(Node[0]):.8f} {Node[1]:d} {Node[2]:d} {Node[3]:d} {Node[4]:d} {Node[5]:.11f} {Node[6]:.8f} {Node[7]:.8f} {Node[8]:.8f}\n"
-        for Node in Corrected
-    )
-    return Text, {
-        "raw_rows": NodeCount,
-        "raw_rows_after_prefilter": int(np.count_nonzero(Mask)),
-        "corrected_rows_written": len(Corrected),
-        "unique_main_leaf_ids": len(Branches),
-        "z0_root_retained": any(Node[2] == int(Arrays["SubhaloID"][0]) for Node in Corrected),
-    }
 
 Parser = argparse.ArgumentParser(description=__doc__)
 Parser.add_argument("--jobs", type=int, default=4)
@@ -250,14 +165,9 @@ for DatasetName, ResolutionKey, MinMass in (
             for Row in MissingRows:
                 CopyData(SourcePath=DownloadRoot / "sublink_full_dark" / Row["raw_tree_basename"], TargetPath=DataRoot / "sublink_full_dark" / Row["raw_tree_basename"])
         Reports = []
-        for Row, SourceRow in zip(Rows, SourceRows):
-            TreeText, TreeInfo = BuildTree(RawPath=DataRoot / "sublink_full_dark" / Row["raw_tree_basename"], Row=Row, SnapToZ=SnapToZ, MinMass=MinMass)
-            if MinMass is None:
-                ReferencePath = SourceRoot / "fixed_trees" / SourceRow["fixed_tree_basename"]
-                SourceDigests[ReferencePath] = FileHash(FilePath=ReferencePath)
-                if TreeText.encode() != ReferencePath.read_bytes():
-                    raise RuntimeError(f"Baseline differs from corresponding source tree: {ReferencePath}")
-            (StageFixed / Row["fixed_tree_basename"]).write_text(TreeText)
+        for Row in Rows:
+            TreeInfo = build_pair(DataRoot / "sublink_full_dark" / Row["raw_tree_basename"],
+                                  StageFixed / Row["fixed_tree_basename"], Row, SnapToZ, MinMass)
             Reports.append({"file_index": Row["file_index"], "fixed_tree_basename": Row["fixed_tree_basename"], "halo_id_z0": Row["halo_id_z0"], "subhalo_id_z0": Row["subhalo_id_z0"], **TreeInfo})
         with (SourceRoot / "fixed_trees/id_lookup_original.csv").open(newline="") as Handle:
             LookupFields = next(csv.reader(Handle))
@@ -272,7 +182,7 @@ for DatasetName, ResolutionKey, MinMass in (
         if {FilePath.name for FilePath in StageFixed.glob("*.dat")} != {Row["fixed_tree_basename"] for Row in Rows}:
             raise RuntimeError("Fixed-tree basenames disagree with the manifest.")
         Summary = {"status": "success", "committed": True, "requested_rows": len(Rows), "converted": len(Rows), "node_filter": NodeFilter, "halo_id_offsets": {"tng50_1_dark": 0}, "manifest_identity": {"path": str(DataRoot / "target_manifest_dark.csv"), "sha256": FileHash(FilePath=StageRoot / "target_manifest_dark.csv"), "rows": len(Rows)}, "source_dataset": str(SourceRoot), "data_dir": str(DataRoot), "missing_raw_before_fallback": len(MissingRows), "downloader_invoked": bool(MissingRows), "per_file": Reports}
-        Validation = {"status": "passed", "committed": True, "validated_files": len(Rows), "error_count": 0, "node_filter": NodeFilter, "validation_scope": "raw schema, root identity, finite fields, unique node IDs, corrected branch monotonicity and first-progenitor links, lookup contents, output membership; baseline source-byte comparison", "independent_raw_reconstruction_audit": "required separately", "per_file": Reports}
+        Validation = {"status": "passed", "committed": True, "validated_files": len(Rows), "error_count": 0, "node_filter": NodeFilter, "validation_scope": "raw schema, root identity, finite fields, unique node IDs, corrected branch monotonicity and first-progenitor links, lookup contents, output membership; raw history and despiked growth reconstruction", "independent_raw_reconstruction_audit": "required separately", "per_file": Reports}
         (StageFixed / "conversion_summary.json").write_text(json.dumps(Summary, indent=2) + "\n")
         (StageFixed / "validation_report.json").write_text(json.dumps(Validation, indent=2) + "\n")
         (StageFixed / "validation_errors.txt").write_text("")
@@ -280,7 +190,7 @@ for DatasetName, ResolutionKey, MinMass in (
             f"# {DatasetName}\n\n"
             f"This dataset contains {len(Rows)} snapshot-99 TNG50-1-Dark hosts with `Group_M_TopHat200 * 1e10 / 0.6774 > 1e12` solar masses, `GroupLen >= 500`, and `GroupFirstSub >= 0`, across the original full box. There is no upper host mass limit.\n\n"
             f"The history filter is `{NodeFilter['condition']}`. The node mass floor is `{MinMass}` solar masses; `None` means the original actual-DM-count criterion. The resolution reference is `{ResolutionKey}`; all raw histories, cosmology, and volumes remain TNG50. Bound `SubhaloMass` is used for every history node.\n\n"
-            "Resolution filtering precedes the unchanged monotonic correction, grouped by original `MainLeafProgenitorID`. First-progenitor links are corrected within each retained branch. Other links retain the source convention and may name omitted nodes. Root removal by that convention is recorded per tree.\n\n"
+            "Resolution filtering precedes despiking and monotonic growth selection, grouped by original `MainLeafProgenitorID`. First-progenitor links are corrected within each retained branch. Other links retain the source convention and may name omitted nodes. Root removal by that convention is recorded per tree.\n\n"
             f"Available source data were copied independently from `{SourceRoot}` and verified by SHA-256. The missing-only fallback was requested for {len(MissingRows)} histories. Files are reindexed in ascending original host ID order. Join source and new products by central SubfindID, not file index. The TNG50 lookup offset is zero.\n\n"
             "Rebuild all three datasets with `/home/software/miniconda3/envs/Cha0s/bin/python -B /home/czkong/GC-BH_Model/dl/5_build_minhalo12_virial.py --jobs 4`. The normal path uses cached data without an API key or network requests; missing raw histories use the existing downloader and require `TNG_API_KEY`.\n\n"
             f"Use `--tree-dir {DataRoot / 'fixed_trees'}` in model runs. No physical resolution of TNG50 is changed; the higher cuts only discard low-mass history nodes.\n"
@@ -292,6 +202,10 @@ for DatasetName, ResolutionKey, MinMass in (
         UnexpectedNames = {FilePath.name for FilePath in FixedRoot.glob("*.dat")} - {Row["fixed_tree_basename"] for Row in Rows}
         if UnexpectedNames:
             raise RuntimeError(f"Unexpected existing fixed trees; preserve for review: {sorted(UnexpectedNames)}")
+        (FixedRoot / "history").mkdir(exist_ok=True)
+        for FilePath in (StageFixed / "history").iterdir():
+            FilePath.replace(FixedRoot / "history" / FilePath.name)
+        (StageFixed / "history").rmdir()
         for FilePath in StageFixed.iterdir():
             FilePath.replace(FixedRoot / FilePath.name)
         StageFixed.rmdir()

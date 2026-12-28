@@ -132,7 +132,7 @@ def read_haloevo_mpb(path: Path, *, KeepTreeIds: bool = False) -> np.ndarray:
     """Read the background block, or exact full tree rows for internal triggers."""
 
     rows: List[List[object]] = []
-    last_val: Optional[float] = None
+    branch = None
     with path.open("r") as f:
         for line in f:
             s = line.strip()
@@ -160,13 +160,12 @@ def read_haloevo_mpb(path: Path, *, KeepTreeIds: bool = False) -> np.ndarray:
                 physical = [float(value) for value in parts[5:9]]
             except ValueError as exc:
                 raise ValueError(f"Malformed halo-evolution row in {path}: {s}; {exc}") from exc
-            # Fixed tree files place extra side branches after the MPB block.
-            # The MPB itself is monotonic in retained halo mass, so the first
-            # drop marks the hand-off to non-MPB rows.
-            if not KeepTreeIds and last_val is not None and cur_check < last_val:
-                break
+            # Standalone evolution is for one branch. Multi-branch trees need the
+            # validated physical links and segmented evolution in run.py.
+            if not KeepTreeIds and branch is not None and TreeIds[2] != branch:
+                raise ValueError("Use src/run.py with the full history for multi-branch trees.")
+            branch = TreeIds[2]
             rows.append([cur_check, *TreeIds, *physical] if KeepTreeIds else [cur_check, *physical])
-            last_val = cur_check
     if not rows:
         return np.zeros((0, 9 if KeepTreeIds else 5), dtype=object if KeepTreeIds else float)
     return np.asarray(rows, dtype=object if KeepTreeIds else float)
@@ -667,6 +666,7 @@ def evolve_single_halo(
     DisruptMode: str = "rho_h",
     CentralBHImports: Sequence[dict] = (),
     SMSState: Optional[dict] = None,
+    BackgroundRows=None,
 ) -> Tuple[np.ndarray, np.ndarray, List[dict], Dict[float, float]]:
     """Evolve one halo's GC system from formation to final_redshift.
 
@@ -879,7 +879,11 @@ def evolve_single_halo(
         z_value, _ = pending_inventory_targets.pop(0)
         inventory_by_z[float(z_value)] = 0.0
 
-    halo = read_haloevo_mpb(haloevo_path)
+    # The optional background can decrease in mass. It is a single branch,
+    # and must never be used for episodic BH or GC trigger decisions.
+    halo = read_haloevo_mpb(haloevo_path) if BackgroundRows is None else BackgroundRows
+    if BackgroundRows is not None and (not np.isfinite(halo).all() or np.any(np.diff(halo[:,1])>=0)):
+        raise ValueError("Invalid physical branch history")
     if halo.shape[0] == 0:
         raise ValueError(f"No usable halo rows found in {haloevo_path}")
     if EddingtonMode == "episodic":
